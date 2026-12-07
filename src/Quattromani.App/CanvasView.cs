@@ -1239,10 +1239,11 @@ public sealed class CanvasView : Control
             double ax = 1 - _handleX, ay = 1 - _handleY;
             double nw = _handleX == .5 ? it.W : Math.Max(1, (p.X - (it.X + ax * it.W)) * (_handleX == 1 ? 1 : -1));
             double nh = _handleY == .5 ? it.H : Math.Max(1, (p.Y - (it.Y + ay * it.H)) * (_handleY == 1 ? 1 : -1));
-            if (shift && _handleX != .5 && _handleY != .5 && it.W > 0 && it.H > 0) // Shift: keeps the proportions
+            var keep = e.KeyModifiers.HasFlag(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+            if (it.W > 0 && it.H > 0 && (keep || shift && _handleX != .5 && _handleY != .5)) // Shift (corners) or Ctrl/Cmd (any handle): keeps the proportions
             {
-                var s = Math.Max(nw / it.W, nh / it.H);
-                (nw, nh) = (it.W * s, it.H * s);
+                var s = _handleY == .5 ? nw / it.W : _handleX == .5 ? nh / it.H : Math.Max(nw / it.W, nh / it.H);
+                (nw, nh) = (Math.Max(1, it.W * s), Math.Max(1, it.H * s));
             }
             (_newW, _newH) = (nw, nh);
         }
