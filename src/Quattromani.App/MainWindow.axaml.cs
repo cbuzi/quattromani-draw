@@ -162,6 +162,7 @@ public partial class MainWindow : Window
         UndoButton.Click += (_, _) => _bus.Undo();
         RedoButton.Click += (_, _) => _bus.Redo();
         LogoButton.Click += (_, _) => App.ShowAbout();
+        SidePanelButton.Click += (_, _) => SetSidePanelOpen(!SidePanel.IsVisible);
         ThemeButton.Click += (_, _) => Application.Current!.RequestedThemeVariant =
             ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
         void SyncThemeIcon()
@@ -340,6 +341,14 @@ public partial class MainWindow : Window
         Refresh();
     }
 
+    // Shows or hides the properties/layers/objects panel; the handle's arrow shows where it goes ("›" hides it, "‹" brings it back).
+    void SetSidePanelOpen(bool open)
+    {
+        SidePanel.IsVisible = open;
+        SidePanelChevron.Data = Geometry.Parse(open ? "M5,3 L9,8 L5,13" : "M9,3 L5,8 L9,13");
+        ToolTip.SetTip(SidePanelButton, open ? "Hide the panel (Ctrl/Cmd+\\)" : "Show the panel (Ctrl/Cmd+\\)");
+    }
+
     // Opens or closes the full palette; the button's arrow shows where we go ("‹" opens towards the drawing, "›" closes it again).
     void SetPaletteOpen(bool open)
     {
@@ -504,6 +513,7 @@ public partial class MainWindow : Window
             OrderSelected(up ? (extreme ? "front" : "forward") : (extreme ? "back" : "backward"));
             e.Handled = true;
         }
+        else if (cmd && e.Key == Key.OemPipe) { SetSidePanelOpen(!SidePanel.IsVisible); e.Handled = true; }
         else if (cmd && e.Key == Key.D0)
         {
             Canvas.FitPage();

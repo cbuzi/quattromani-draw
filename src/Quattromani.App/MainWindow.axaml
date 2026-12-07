@@ -348,7 +348,7 @@
         </Border>
 
         <!-- Objects panel -->
-        <Border DockPanel.Dock="Right" Width="260"
+        <Border x:Name="SidePanel" DockPanel.Dock="Right" Width="260"
                 Background="{DynamicResource PanelBg}"
                 BorderBrush="{DynamicResource PanelBorder}" BorderThickness="1,0,0,0">
             <DockPanel>
@@ -415,6 +415,16 @@
                              VerticalContentAlignment="Center" MinHeight="0" PlaceholderText="Name" />
                 </Grid>
             </DockPanel>
+        </Border>
+
+        <!-- Handle of the side panel: stays visible when the panel is hidden -->
+        <Border DockPanel.Dock="Right" Width="22" Background="{DynamicResource PanelBg}"
+                BorderBrush="{DynamicResource PanelBorder}" BorderThickness="1,0,0,0">
+            <Button x:Name="SidePanelButton" Classes="bar" Height="26" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Top" HorizontalContentAlignment="Center"
+                    Margin="2,4,2,0" ToolTip.Tip="Hide the panel (Ctrl/Cmd+\)">
+                <Path x:Name="SidePanelChevron" Data="M5,3 L9,8 L5,13" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="16" Stretch="None"
+                      Stroke="{Binding $parent[Button].Foreground}" />
+            </Button>
         </Border>
 
         <Grid RowDefinitions="*,Auto" ColumnDefinitions="*,Auto">
