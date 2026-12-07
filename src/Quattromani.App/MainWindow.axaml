@@ -2,17 +2,19 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:Quattromani.App"
         x:Class="Quattromani.App.MainWindow"
-        Title="Quattromani Draw" Icon="avares://Quattromani.App/Assets/icon.png" Width="1280" Height="800"
+        Title="Quattromani Draw" Icon="avares://Quattromani.App/Assets/icon.png" Width="1280" Height="800" MinWidth="560" MinHeight="400"
         Background="{DynamicResource WorkBg}">
 
     <Grid>
     <DockPanel>
         <!-- Top bar -->
-        <Border DockPanel.Dock="Top" Height="62" Padding="12,0"
+        <Border x:Name="TopBar" DockPanel.Dock="Top" Height="62" Padding="12,0"
                 Background="{DynamicResource PanelBg}"
                 BorderBrush="{DynamicResource PanelBorder}" BorderThickness="0,0,0,1">
             <Grid ColumnDefinitions="Auto,*,Auto">
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Button x:Name="OverflowButton" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" Classes="bar" Width="38" Height="38" Padding="0" Margin="4,0,0,0" IsVisible="False"
+                        Content="⋯" FontSize="18" ToolTip.Tip="More tools" />
+                <StackPanel x:Name="TopStack" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                         <Button x:Name="FileButton" Classes="bar" Content="File">
                         <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedLeft">
@@ -189,7 +191,7 @@
                         <Button x:Name="NodeDeleteButton" Classes="bar" Content="Delete node" ToolTip.Tip="Delete the selected nodes (Delete)" />
                     </StackPanel>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <StackPanel x:Name="TopRight" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <Button x:Name="AgentButton" Classes="bar" Padding="12,6" VerticalAlignment="Center" ToolTip.Tip="Start an AI agent in a terminal, connected to this document">
                     <Button.Flyout>
                         <MenuFlyout Placement="BottomEdgeAlignedRight">
@@ -204,7 +206,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Path Data="M4,5 H20 V17 H10 L6,21 V17 H4 Z M8,10 L10.5,12 L8,14 M12.5,14 H16" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Width="24" Height="24" Stretch="None"
                               Stroke="{Binding $parent[Button].Foreground}" />
-                        <TextBlock Text="Launch agent" VerticalAlignment="Center" />
+                        <TextBlock x:Name="AgentLabel" Text="Launch agent" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="ThemeButton" Classes="bar" Width="38" Height="38" Padding="0" VerticalAlignment="Center" ToolTip.Tip="Switch between light and dark theme">
@@ -225,7 +227,7 @@
                 Background="{DynamicResource PanelBg}"
                 BorderBrush="{DynamicResource PanelBorder}" BorderThickness="0,1,0,0">
             <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center" ClipToBounds="True">
                     <TextBlock x:Name="StatusInfo" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="NoticeText" VerticalAlignment="Center" Foreground="#EF4444" FontSize="12" IsVisible="False" />
                     <Border x:Name="AgentChip" IsVisible="False" CornerRadius="12" Padding="10,3" Background="#26A855F7" VerticalAlignment="Center">

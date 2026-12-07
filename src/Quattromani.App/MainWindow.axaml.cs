@@ -162,6 +162,7 @@ public partial class MainWindow : Window
         UndoButton.Click += (_, _) => _bus.Undo();
         RedoButton.Click += (_, _) => _bus.Redo();
         LogoButton.Click += (_, _) => App.ShowAbout();
+        InitResponsive();
         SidePanelButton.Click += (_, _) => SetSidePanelOpen(!SidePanel.IsVisible);
         ThemeButton.Click += (_, _) => Application.Current!.RequestedThemeVariant =
             ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
@@ -752,6 +753,7 @@ public partial class MainWindow : Window
         PageBar.IsVisible = page;
         BoolBar.IsVisible = !node && !shape && !text && !page;
         XformBar.IsVisible = BoolBar.IsVisible;
+        UpdateTopBarOverflow();
     }
 
     // ---- Numeric fields for position, size and rotation -----------------------------------
