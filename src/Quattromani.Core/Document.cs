@@ -128,13 +128,33 @@ public sealed class PathObject : SceneObject
     public Matrix3x2 Fit => FitMatrix(Source, new(X, Y, Width, Height));
 }
 
-/// <summary>Group: children are in the group's space (stretched as for PathObject, then Transform).</summary>
-public sealed class GroupObject : SceneObject
+/// <summary>An object that contains other objects, in its own space (stretched as for PathObject, then Transform).</summary>
+public abstract class ParentObject : SceneObject
 {
-    public override string Type => "group";
     public List<SceneObject> Children { get; } = [];
     public Box Source { get; internal set; }
     public Matrix3x2 Fit => FitMatrix(Source, new(X, Y, Width, Height));
+    /// <summary>Matrix from the children's space to the space of this object's container.</summary>
+    public virtual Matrix3x2 ChildSpace => Fit * Transform;
+}
+
+/// <summary>Group: children are in the group's space.</summary>
+public sealed class GroupObject : ParentObject
+{
+    public override string Type => "group";
+}
+
+/// <summary>
+/// Quattro-Clip: <see cref="Shape"/> (the container, in the clip's space, with no id of its own) clips <see cref="ParentObject.Children"/> (the contents).
+/// The clip takes the id and name of the shape it was made from. With <see cref="LockContents"/> the contents follow the container when it is moved,
+/// resized or rotated; without it they live in the space of the clip's container and stay where they are.
+/// </summary>
+public sealed class ClipObject : ParentObject
+{
+    public override string Type => "clip";
+    public SceneObject Shape { get; internal set; } = null!;
+    public bool LockContents { get; internal set; } = true;
+    public override Matrix3x2 ChildSpace => LockContents ? base.ChildSpace : Matrix3x2.Identity;
 }
 
 public sealed class Layer(string name)
@@ -206,7 +226,7 @@ public sealed partial class Document
             foreach (var o in list)
             {
                 if (o == t) return locked || o.Locked;
-                if (o is GroupObject g && g.Children.Any(c => SelfAndDescendants(c).Contains(t))) return InGroup(g.Children, t, locked || o.Locked);
+                if (o is ParentObject g && g.Children.Any(c => SelfAndDescendants(c).Contains(t))) return InGroup(g.Children, t, locked || o.Locked);
             }
             return false;
         }
@@ -245,7 +265,7 @@ public sealed partial class Document
     public IEnumerable<SceneObject> AllObjects => Objects.SelectMany(SelfAndDescendants);
 
     public static IEnumerable<SceneObject> SelfAndDescendants(SceneObject o) =>
-        o is GroupObject g ? g.Children.SelectMany(SelfAndDescendants).Prepend(o) : [o];
+        o is ParentObject g ? g.Children.SelectMany(SelfAndDescendants).Prepend(o) : [o];
 
     /// <summary>The list (layer or group children) that contains the object.</summary>
     public List<SceneObject>? ContainerOf(SceneObject target)
@@ -253,7 +273,7 @@ public sealed partial class Document
         static List<SceneObject>? Search(List<SceneObject> list, SceneObject t)
         {
             if (list.Contains(t)) return list;
-            foreach (var g in list.OfType<GroupObject>())
+            foreach (var g in list.OfType<ParentObject>())
                 if (Search(g.Children, t) is { } found) return found;
             return null;
         }
@@ -269,8 +289,8 @@ public sealed partial class Document
         static bool Find(List<SceneObject> list, SceneObject t, Matrix3x2 parent, out Matrix3x2 result)
         {
             if (list.Contains(t)) { result = parent; return true; }
-            foreach (var g in list.OfType<GroupObject>())
-                if (Find(g.Children, t, g.Fit * g.Transform * parent, out result)) return true;
+            foreach (var g in list.OfType<ParentObject>())
+                if (Find(g.Children, t, g.ChildSpace * parent, out result)) return true;
             result = Matrix3x2.Identity;
             return false;
         }

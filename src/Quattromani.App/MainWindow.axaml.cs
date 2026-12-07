@@ -179,7 +179,7 @@ public partial class MainWindow : Window
         {
             if (_syncing) return;
             var i = ObjectList.SelectedIndex;
-            Canvas.Select(i >= 0 ? _ids[i] : null);
+            Canvas.SelectFromPanel(i >= 0 ? _ids[i] : null);
         };
 
         // Tools
@@ -289,6 +289,11 @@ public partial class MainWindow : Window
         MenuDistributeCY.Click += (_, _) => DistributeSelected("y", "centers");
 
         GroupButton.Click += (_, _) => Group();
+        ClipButton.Click += (_, _) => ClipSelected();
+        Canvas.IsolationChanged += () =>
+        {
+            if (Canvas.IsolatedId is { } id) ShowNotice($"Editing the contents of '{_bus.Read(d => d.Find(id).Name ?? id)}': Esc or a click outside to exit", error: false);
+        };
         UngroupButton.Click += (_, _) => Ungroup();
         GradSolidButton.Click += (_, _) => SetFillKind(0);
         GradLinearButton.Click += (_, _) => SetFillKind(1);
@@ -529,6 +534,11 @@ public partial class MainWindow : Window
         else if (cmd && e.Key == Key.A && Canvas.Tool != Tool.Text) { Canvas.SelectAll(); e.Handled = true; }
         else if (cmd && e.Key is Key.C or Key.X) { CopySelection(e.Key == Key.X); e.Handled = true; }
         else if (cmd && e.Key == Key.V) { _ = PasteAsync(); e.Handled = true; }
+        else if (cmd && e.Key == Key.G && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) ReleaseClips(); else PlaceInside();
+            e.Handled = true;
+        }
         else if (cmd && e.Key == Key.G)
         {
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) Ungroup(); else Group();
@@ -561,6 +571,11 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape && PaletteFlyout.IsVisible)
         {
             SetPaletteOpen(false);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && Canvas.IsolatedId != null)
+        {
+            Canvas.ExitIsolation();
             e.Handled = true;
         }
         else if (e.Key == Key.Escape && Canvas.PenActive)
@@ -613,7 +628,7 @@ public partial class MainWindow : Window
         if (index < 0 || index >= _ids.Count || ObjectList.ContainerFromIndex(index) is not { } item) return;
         CommitRename();
         var id = _ids[index];
-        var name = _bus.Read(d => d.Objects.FirstOrDefault(o => o.Id == id)?.Name);
+        var name = _bus.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id)?.Name);
         var at = item.TranslatePoint(new Point(0, 0), (Visual)ObjectList.Parent!);
         if (at == null) return;
         _renamingId = id;
@@ -632,7 +647,7 @@ public partial class MainWindow : Window
         _renamingId = null; // before hiding the box: hiding it fires LostFocus
         var text = RenameBox.Text ?? "";
         RenameBox.IsVisible = false;
-        var current = _bus.Read(d => d.Objects.FirstOrDefault(o => o.Id == id)?.Name) ?? "";
+        var current = _bus.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id)?.Name) ?? "";
         if (text.Trim() == current) return;
         try { _bus.Execute([new RenameObject { Target = id, Name = text }]); }
         catch (CommandException ex) { ShowNotice(ex.Message); }
@@ -709,7 +724,7 @@ public partial class MainWindow : Window
         if (_liveInfo != null) { StatusInfo.Text = _liveInfo; return; }
         var info = _bus.Read(d =>
         {
-            var objs = Canvas.SelectedIds.Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
+            var objs = Canvas.SelectedIds.Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
             if (objs.Count == 0) return null;
             var boxes = objs.Select(d.PageBounds).ToList();
             var x0 = boxes.Min(b => b.X); var y0 = boxes.Min(b => b.Y);
@@ -764,7 +779,7 @@ public partial class MainWindow : Window
     {
         var info = _bus.Read(d =>
         {
-            var objs = Canvas.SelectedIds.Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
+            var objs = Canvas.SelectedIds.Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
             if (objs.Count == 0) return null;
             var boxes = objs.Select(d.PageBounds).ToList();
             var x0 = boxes.Min(b => b.X); var y0 = boxes.Min(b => b.Y);
@@ -795,13 +810,13 @@ public partial class MainWindow : Window
             if (box == XBox || box == YBox)
                 _bus.Execute(_bus.Read(d =>
                 {
-                    var boxes = ids.Select(id => d.Objects.First(o => o.Id == id)).Select(d.PageBounds).ToList();
+                    var boxes = ids.Select(id => d.AllObjects.First(o => o.Id == id)).Select(d.PageBounds).ToList();
                     var cur = box == XBox ? boxes.Min(b => b.X) : boxes.Min(b => b.Y);
                     var delta = new Vector2(box == XBox ? (float)(v - cur) : 0, box == YBox ? (float)(v - cur) : 0);
                     // Each object lives in the space of its container: I bring the shift from page space to that space.
                     return ids.Select(id =>
                     {
-                        var o = d.Objects.First(x => x.Id == id);
+                        var o = d.AllObjects.First(x => x.Id == id);
                         Matrix3x2.Invert(d.ParentMatrix(o), out var inv);
                         var local = Vector2.TransformNormal(delta, inv);
                         return (Command)new MoveObjects { Targets = [id], Dx = local.X, Dy = local.Y };
@@ -809,14 +824,14 @@ public partial class MainWindow : Window
                 }));
             else if (box == RotBox)
             {
-                var o = _bus.Read(d => d.Objects.First(x => x.Id == ids[0]));
+                var o = _bus.Read(d => d.AllObjects.First(x => x.Id == ids[0]));
                 var cur = Math.Atan2(o.Transform.M12, o.Transform.M11) * 180 / Math.PI;
                 if (Math.Abs((double)val - cur) > 0.001) _bus.Execute([new RotateObjects { Targets = ids, Degrees = (double)val - cur }]);
             }
             else
             {
                 // The size is changed with the same proportion as the box on the page, which includes any scale of groups.
-                var (o, b) = _bus.Read(d => { var x = d.Objects.First(o => o.Id == ids[0]); return (x, d.PageBounds(x)); });
+                var (o, b) = _bus.Read(d => { var x = d.AllObjects.First(o => o.Id == ids[0]); return (x, d.PageBounds(x)); });
                 var k = v / (box == WBox ? b.Width : b.Height);
                 _bus.Execute([new ResizeObject { Targets = ids, Width = box == WBox ? o.Width * k : null, Height = box == HBox ? o.Height * k : null }]);
             }
@@ -827,7 +842,7 @@ public partial class MainWindow : Window
 
     /// <summary>Style of the selected text (if it is a single text).</summary>
     TextStyle? SelectedTextStyle() =>
-        Canvas.SelectedId is { } id ? _bus.Read(d => (d.Objects.FirstOrDefault(o => o.Id == id) as TextObject)?.Style) : null;
+        Canvas.SelectedId is { } id ? _bus.Read(d => (d.AllObjects.FirstOrDefault(o => o.Id == id) as TextObject)?.Style) : null;
 
     void SyncTextBar()
     {
@@ -841,7 +856,7 @@ public partial class MainWindow : Window
         AlignCenterButton.IsChecked = st.Align == "center";
         AlignRightButton.IsChecked = st.Align == "right";
         // A text on a path shows its options (in the chosen unit).
-        var op = Canvas.SelectedId is { } sid ? _bus.Read(d => (d.Objects.FirstOrDefault(o => o.Id == sid) as TextObject)?.OnPath) : null;
+        var op = Canvas.SelectedId is { } sid ? _bus.Read(d => (d.AllObjects.FirstOrDefault(o => o.Id == sid) as TextObject)?.OnPath) : null;
         TextPathButton.IsVisible = op != null;
         if (op != null)
         {
@@ -859,7 +874,7 @@ public partial class MainWindow : Window
         if (Canvas.SelectedIds.Count != 2) return null;
         return _bus.Read(d =>
         {
-            var objs = Canvas.SelectedIds.Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
+            var objs = Canvas.SelectedIds.Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
             var text = objs.FirstOrDefault(o => o is TextObject);
             var path = objs.FirstOrDefault(o => o is PathObject or RectangleObject or EllipseObject);
             return text != null && path != null ? ((string, string)?)(text.Id, path.Id) : null;
@@ -888,7 +903,7 @@ public partial class MainWindow : Window
             Family = family ?? _textDefaults.Family, Size = size ?? _textDefaults.Size, Bold = bold ?? _textDefaults.Bold,
             Italic = italic ?? _textDefaults.Italic, Align = align ?? _textDefaults.Align,
         };
-        var ids = _bus.Read(d => Canvas.SelectedIds.Where(id => d.Objects.FirstOrDefault(o => o.Id == id) is TextObject).ToList());
+        var ids = _bus.Read(d => Canvas.SelectedIds.Where(id => d.AllObjects.FirstOrDefault(o => o.Id == id) is TextObject).ToList());
         if (ids.Count > 0)
         {
             try { _bus.Execute([new SetText { Targets = ids, FontFamily = family, FontSize = size, Bold = bold, Italic = italic, Align = align }]); }
@@ -909,7 +924,7 @@ public partial class MainWindow : Window
 
         if (r.Id is { } id)
         {
-            var info = _bus.Read(d => d.Objects.FirstOrDefault(o => o.Id == id) is TextObject t ? (t.Text, t.Style, t.Fill, t.WrapWidth) : ((string, TextStyle, string?, double?)?)null);
+            var info = _bus.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id) is TextObject t ? (t.Text, t.Style, t.Fill, t.WrapWidth) : ((string, TextStyle, string?, double?)?)null);
             if (info is not { } i || Canvas.EditorPlacement(id) is not { } place) return;
             (text, style, wrap) = (i.Item1, i.Item2, i.Item4);
             fill = i.Item3 ?? "#000000";
@@ -1333,7 +1348,7 @@ public partial class MainWindow : Window
     {
         // The children's ids must be read first: after the command the group no longer exists.
         var groups = _bus.Read(d => Canvas.SelectedIds
-            .Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<GroupObject>()
+            .Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<GroupObject>()
             .Select(g => (g.Id, Children: g.Children.Select(c => c.Id).ToList())).ToList());
         if (groups.Count == 0) return;
         if (Exec(new UngroupObjects { Targets = groups.Select(g => g.Id).ToList() }) != null)
@@ -1380,13 +1395,27 @@ public partial class MainWindow : Window
         var items = _bus.Read(d =>
         {
             var several = d.Pages[0].Layers.Count > 1;
-            return d.Pages[0].Layers.AsEnumerable().Reverse().SelectMany(l => l.Objects.AsEnumerable().Reverse().Select(o => (o.Id, Label:
-                $"{o.Name ?? (o is TextObject tx ? "“" + (tx.Text.Length > 24 ? tx.Text[..24].Replace('\n', ' ') + "…" : tx.Text.Replace('\n', ' ')) + "”" : o.Type)}   ·   {o.Id}" +
-                $"{(Document.SelfAndDescendants(o).Any(x => _aiTouched.Contains(x.Id)) ? "   ·   AI" : "")}{(o.Hidden ? "   ·   hidden" : "")}{(o.Locked ? "   ·   locked" : "")}{(several ? "   ·   " + l.Name : "")}"))).ToList();
+            var rows = new List<(string Id, string Label)>();
+            // Groups and Quattro-Clips list their contents below them, indented (a clip also shows its container).
+            string Row(SceneObject o, int depth, string? layer) =>
+                $"{(depth == 0 ? "" : new string(' ', 4 * depth - 2) + "↳ ")}{o.Name ?? (o is TextObject tx ? "“" + (tx.Text.Length > 24 ? tx.Text[..24].Replace('\n', ' ') + "…" : tx.Text.Replace('\n', ' ')) + "”" : o.Type)}   ·   {o.Id}" +
+                $"{(Document.SelfAndDescendants(o).Any(x => _aiTouched.Contains(x.Id)) ? "   ·   AI" : "")}{(o.Hidden ? "   ·   hidden" : "")}{(o.Locked ? "   ·   locked" : "")}{(layer != null ? "   ·   " + layer : "")}";
+            void Add(SceneObject o, int depth, string? layer)
+            {
+                rows.Add((o.Id, Row(o, depth, layer)));
+                if (o is not ParentObject p) return;
+                if (p is ClipObject c) rows.Add((o.Id, $"{new string(' ', 4 * depth + 2)}↳ container ({c.Shape.Type}){(c.LockContents ? "" : "   ·   contents not locked")}"));
+                foreach (var child in p.Children.AsEnumerable().Reverse()) Add(child, depth + 1, null);
+            }
+            foreach (var l in d.Pages[0].Layers.AsEnumerable().Reverse())
+                foreach (var o in l.Objects.AsEnumerable().Reverse()) Add(o, 0, several ? l.Name : null);
+            return rows;
         });
         _ids = items.Select(i => i.Id).ToList();
 
-        Canvas.PruneSelection(_ids);
+        var allIds = _bus.Read(d => d.AllObjects.Select(o => o.Id).ToHashSet());
+        Canvas.PruneSelection(allIds);
+        Canvas.ValidateIsolation(allIds);
 
         _syncing = true;
         ObjectList.ItemsSource = items.Select(i => i.Label).ToList();
@@ -1396,7 +1425,7 @@ public partial class MainWindow : Window
 
         // The panel shows the style of the selected object (and becomes the style of new shapes).
         if (Canvas.SelectedId is { } cur &&
-            _bus.Read(d => d.Objects.FirstOrDefault(o => o.Id == cur)) is { } obj)
+            _bus.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == cur)) is { } obj)
         {
             Canvas.Fill = obj.Fill; Canvas.Stroke = obj.Stroke; Canvas.StrokeWidth = obj.StrokeWidth;
             FillHex.Text = obj.Fill ?? "none";
@@ -1411,7 +1440,9 @@ public partial class MainWindow : Window
         GroupButton.IsEnabled = Canvas.SelectedIds.Count >= 2;
         ArrangeButton.IsEnabled = AlignButton.IsEnabled = Canvas.SelectedIds.Count >= 1;
         MenuDistributeX.IsEnabled = MenuDistributeY.IsEnabled = MenuDistributeCX.IsEnabled = MenuDistributeCY.IsEnabled = Canvas.SelectedIds.Count >= 3;
-        UngroupButton.IsEnabled = _bus.Read(d => Canvas.SelectedIds.Any(id => d.Objects.FirstOrDefault(o => o.Id == id) is GroupObject));
+        UngroupButton.IsEnabled = _bus.Read(d => Canvas.SelectedIds.Any(id => d.AllObjects.FirstOrDefault(o => o.Id == id) is GroupObject));
+        var clipState = ClipState();
+        ClipButton.IsEnabled = clipState.CanPlace || clipState.CanRelease;
         var many = Canvas.SelectedIds.Count >= 2;
         FitPathButton.IsEnabled = FitPathPair() != null;
         WeldButton.IsEnabled = TrimButton.IsEnabled = IntersectButton.IsEnabled = SubtractButton.IsEnabled = many;

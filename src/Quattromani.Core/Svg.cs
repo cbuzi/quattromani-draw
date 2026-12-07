@@ -12,7 +12,7 @@ namespace Quattromani.Core;
 /// SVG export and import. Export always writes a file that other programs open without losses: gradients and patterns become
 /// <c>linearGradient</c>/<c>radialGradient</c>/<c>pattern</c>, text stays text, paths stay curves.
 /// Import reads the subset illustrations need (shapes, paths, groups, text, embedded images, gradients, use, class-based CSS);
-/// what the model cannot represent (clips, masks, filters, dashes...) is skipped and reported in the notes.
+/// a clip-path made of one rectangle, ellipse or path becomes a Quattro-Clip; what the model cannot represent (other clips, masks, filters...) is skipped and reported in the notes.
 /// </summary>
 public static class SvgFile
 {
@@ -97,6 +97,9 @@ public static class SvgFile
                     Transform(e, g.Fit * g.Transform);
                     foreach (var c in g.Children) e.Add(Object(c));
                     break;
+                case ClipObject clip:
+                    e = Clip(clip);
+                    break;
                 case PathObject p:
                     e = new XElement(Svg + "path", new XAttribute("d", PathData.ToString(PathData.Transform(p.Segments, p.Fit), 3)));
                     Transform(e, p.Transform);
@@ -132,6 +135,49 @@ public static class SvgFile
             if (o.Opacity < 1) e.SetAttributeValue("opacity", N(o.Opacity, 3));
             if (o.Hidden) e.SetAttributeValue("display", "none");
             if (o.Locked) e.SetAttributeValue(Sodipodi + "insensitive", "true");
+            return e;
+        }
+
+        // Quattro-Clip is flattened: the container's fill, the contents under a clipPath of its outline, the container's stroke.
+        XElement Clip(ClipObject c)
+        {
+            var space = c.Fit * c.Transform;
+            var shape = Object(c.Shape);
+            shape.SetAttributeValue("id", null);
+
+            var outline = new XElement(shape);
+            outline.SetAttributeValue("opacity", null);
+            foreach (var a in outline.Attributes().Where(a => a.Name.LocalName.StartsWith("fill") || a.Name.LocalName.StartsWith("stroke")).ToList()) a.Remove();
+            var shapeSpace = c.Shape.Transform * space;
+            outline.SetAttributeValue("transform", shapeSpace.IsIdentity ? null : Matrix(shapeSpace));
+            var id = $"clip{++_n}";
+            defs.Add(new XElement(Svg + "clipPath", new XAttribute("id", id), outline));
+
+            XElement Wrap(params object[] content)
+            {
+                var g = new XElement(Svg + "g", content);
+                Transform(g, space);
+                return g;
+            }
+
+            var e = new XElement(Svg + "g");
+            if (c.Shape.Fill != null)
+            {
+                var fill = new XElement(shape);
+                fill.SetAttributeValue("stroke", "none");
+                e.Add(Wrap(fill));
+            }
+            var inner = new XElement(Svg + "g", new XAttribute("clip-path", $"url(#{id})"));
+            var contents = c.LockContents && !space.IsIdentity ? Wrap() : inner;
+            foreach (var child in c.Children) contents.Add(Object(child));
+            if (contents != inner) inner.Add(contents);
+            e.Add(inner);
+            if (c.Shape.Stroke != null && c.Shape.StrokeWidth > 0)
+            {
+                var stroke = new XElement(shape);
+                stroke.SetAttributeValue("fill", "none");
+                e.Add(Wrap(stroke));
+            }
             return e;
         }
 
@@ -308,7 +354,7 @@ public static class SvgFile
     internal static void AssignIds(Document doc, SceneObject o)
     {
         o.Id = doc.NewId();
-        if (o is GroupObject g) foreach (var c in g.Children) AssignIds(doc, c);
+        if (o is ParentObject g) foreach (var c in g.Children) AssignIds(doc, c);
     }
 
     sealed record St(string Fill = "black", string Stroke = "none", double StrokeWidth = 1, double Opacity = 1, double FillOpacity = 1, double StrokeOpacity = 1,
@@ -439,7 +485,7 @@ public static class SvgFile
             if (V("stroke-linecap") is "butt" or "round" or "square") s = s with { Cap = V("stroke-linecap")! };
             if (V("stroke-linejoin") is { } lj) s = s with { Join = lj is "round" or "bevel" ? lj : "miter" };
             foreach (var unsupported in new[] { "clip-path", "mask", "filter" })
-                if (V(unsupported) is { } v && v != "none") Note($"{unsupported} ignored");
+                if (V(unsupported) is { } v && v != "none" && !(unsupported == "clip-path" && ClipChild(v) != null)) Note($"{unsupported} ignored");
             return s;
         }
 
@@ -618,7 +664,39 @@ public static class SvgFile
             return p.TryGetValue("id", out var id) && !GenericId.IsMatch(id) ? id : null;
         }
 
+        // The only clip-path that becomes a Quattro-Clip: a clipPath in user space with a single rect, circle, ellipse, path or polygon.
+        XElement? ClipChild(string v)
+        {
+            if (UrlRx.Match(v.Trim()) is not { Success: true } m || m.Groups[2].Value.Length > 0) return null;
+            if (!_ids.TryGetValue(m.Groups[1].Value, out var cp) || cp.Name.LocalName != "clipPath") return null;
+            if (cp.Attribute("clipPathUnits")?.Value == "objectBoundingBox" || cp.Attribute("clip-path") != null || cp.Attribute("transform") != null) return null;
+            return cp.Elements().ToList() is [{ } k] && k.Name.LocalName is "rect" or "circle" or "ellipse" or "path" or "polygon" && k.Attribute("clip-path") == null ? k : null;
+        }
+
         void Visit(XElement e, St parent, List<SceneObject> into)
+        {
+            var start = into.Count;
+            VisitCore(e, parent, into);
+            if (into.Count == start || Props(e).GetValueOrDefault("clip-path") is not { } cp || ClipChild(cp) is not { } child) return;
+
+            // The outline lives in the user space of the clipped element (its own transform included).
+            var outline = new XElement(child);
+            foreach (var a in new[] { "style", "class", "stroke", "opacity", "display", "visibility" }) outline.SetAttributeValue(a, null);
+            outline.SetAttributeValue("fill", "#000000");
+            var tmp = new List<SceneObject>();
+            VisitCore(outline, new St(), tmp);
+            if (tmp is not [{ } shape] || shape is not (RectangleObject or EllipseObject or PathObject)) { Note("clip-path ignored"); return; }
+            shape.Transform *= ParseTransform(Props(e).GetValueOrDefault("transform"));
+            (shape.Name, shape.Fill, shape.Stroke, shape.StrokeWidth, shape.Opacity) = (null, null, null, 0, 1);
+
+            var box = shape.Bounds;
+            var clip = new ClipObject { Shape = shape, X = box.X, Y = box.Y, Width = box.Width, Height = box.Height, Source = box };
+            clip.Children.AddRange(into.GetRange(start, into.Count - start));
+            into.RemoveRange(start, into.Count - start);
+            into.Add(clip);
+        }
+
+        void VisitCore(XElement e, St parent, List<SceneObject> into)
         {
             var tag = e.Name.LocalName;
             if (tag is "defs" or "symbol" or "clipPath" or "mask" or "marker" or "pattern" or "linearGradient" or "radialGradient" or "style"

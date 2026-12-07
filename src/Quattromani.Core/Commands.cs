@@ -29,6 +29,9 @@ public static class Json
 [JsonDerivedType(typeof(RotateObjects), "object.rotate")]
 [JsonDerivedType(typeof(GroupObjects), "object.group")]
 [JsonDerivedType(typeof(UngroupObjects), "object.ungroup")]
+[JsonDerivedType(typeof(CreateClip), "clip.create")]
+[JsonDerivedType(typeof(ReleaseClip), "clip.release")]
+[JsonDerivedType(typeof(SetClip), "clip.set")]
 [JsonDerivedType(typeof(BooleanOp), "shape.boolean")]
 [JsonDerivedType(typeof(SetPath), "path.set")]
 [JsonDerivedType(typeof(PlaceObjects), "object.place")]
@@ -324,7 +327,7 @@ public sealed class SetStyle : Command
 
     List<(SceneObject Obj, string? Fill, string? Stroke, double Width, double[]? Dash, string Cap, string Join, double Opacity)> _old = [];
 
-    static IEnumerable<SceneObject> Leaves(SceneObject o) => o is GroupObject g ? g.Children.SelectMany(Leaves) : [o];
+    static IEnumerable<SceneObject> Leaves(SceneObject o) => o switch { ClipObject c => [c.Shape], GroupObject g => g.Children.SelectMany(Leaves), _ => [o] };
 
     [JsonIgnore] public override IEnumerable<string> AffectedIds => _old.Select(e => e.Obj.Id);
 
@@ -551,7 +554,7 @@ public sealed class UngroupObjects : Command
         if (Targets.Count == 0) throw new CommandException("object.ungroup: 'targets' is empty. Pass the id or name of a group.");
         var objs = Targets.Select(t => doc.FindEditable(t)).Distinct().ToList();
         if (objs.FirstOrDefault(o => o is not GroupObject) is { } notGroup)
-            throw new CommandException($"object.ungroup: '{notGroup.Name ?? notGroup.Id}' is a {notGroup.Type}, not a group.");
+            throw new CommandException($"object.ungroup: '{notGroup.Name ?? notGroup.Id}' is a {notGroup.Type}, not a group{(notGroup is ClipObject ? " (use clip.release for a Quattro-Clip)" : "")}.");
 
         _done = [];
         foreach (var g in objs.Cast<GroupObject>())
@@ -646,6 +649,8 @@ public sealed class ConvertToPath : Command
         var objs = Targets.Select(t => doc.FindEditable(t)).Distinct().ToList();
         if (objs.FirstOrDefault(o => o is GroupObject) is { } g)
             throw new CommandException($"shape.toPath: '{g.Name ?? g.Id}' is a group: ungroup it first with object.ungroup.");
+        if (objs.FirstOrDefault(o => o is ClipObject) is { } clip)
+            throw new CommandException($"shape.toPath: '{clip.Name ?? clip.Id}' is a Quattro-Clip: release it first with clip.release.");
         if (objs.FirstOrDefault(o => o is ImageObject) is { } img)
             throw new CommandException($"shape.toPath: '{img.Name ?? img.Id}' is an image: images cannot be converted to paths.");
         var convertible = objs.Where(o => o is RectangleObject or EllipseObject or TextObject).ToList();

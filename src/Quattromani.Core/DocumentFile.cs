@@ -74,8 +74,11 @@ public static partial class DocumentFile
         public string? NodeKinds { get; set; }
         // path, group, text: box of the contents before stretching onto (X, Y, Width, Height)
         public double[]? Source { get; set; }
-        // group
+        // group, clip
         public List<ObjDto>? Children { get; set; }
+        // clip: the container shape (without id) and whether the contents follow it
+        public ObjDto? Container { get; set; }
+        public bool? LockContents { get; set; }
         // text
         public string? Text { get; set; }
         public string? FontFamily { get; set; }
@@ -130,9 +133,10 @@ public static partial class DocumentFile
                 dto.NodeKinds = p.NodeKinds;
                 dto.Source = [p.Source.X, p.Source.Y, p.Source.Width, p.Source.Height];
                 break;
-            case GroupObject g:
+            case ParentObject g:
                 dto.Source = [g.Source.X, g.Source.Y, g.Source.Width, g.Source.Height];
                 dto.Children = g.Children.Select(ToDto).ToList();
+                if (g is ClipObject clip) (dto.Container, dto.LockContents) = (ToDto(clip.Shape), clip.LockContents ? null : false);
                 break;
             case ImageObject im:
                 (dto.Image, dto.PixelWidth, dto.PixelHeight) = (Convert.ToBase64String(im.Data), im.PixelWidth, im.PixelHeight);
@@ -242,10 +246,10 @@ public static partial class DocumentFile
     [GeneratedRegex(@"^o(\d+)$")]
     private static partial Regex IdNumber();
 
-    static SceneObject FromDto(ObjDto d, HashSet<string> ids)
+    static SceneObject FromDto(ObjDto d, HashSet<string> ids, bool container = false)
     {
         var label = string.IsNullOrEmpty(d.Id) ? $"({d.Type})" : d.Id;
-        if (string.IsNullOrEmpty(d.Id) || !ids.Add(d.Id)) throw new CommandException($"Object {label}: missing or duplicate id.");
+        if (!container && (string.IsNullOrEmpty(d.Id) || !ids.Add(d.Id))) throw new CommandException($"Object {label}: missing or duplicate id.");
         if (!new[] { d.X, d.Y, d.Width, d.Height }.All(double.IsFinite)) throw new CommandException($"Object {label}: invalid geometry.");
 
         Box Src() => d.Source is { Length: 4 } s && s.All(double.IsFinite)
@@ -281,6 +285,15 @@ public static partial class DocumentFile
                 obj = g;
                 break;
             }
+            case "clip":
+            {
+                var c = new ClipObject { Source = Src(), LockContents = d.LockContents ?? true };
+                c.Shape = FromDto(d.Container ?? throw new CommandException($"Object {label}: missing 'container'."), ids, container: true);
+                if (c.Shape is not (RectangleObject or EllipseObject or PathObject)) throw new CommandException($"Object {label}: the container must be a rectangle, ellipse or path.");
+                foreach (var ch in d.Children ?? []) c.Children.Add(FromDto(ch, ids));
+                obj = c;
+                break;
+            }
             case "text":
                 obj = new TextObject
                 {
@@ -290,7 +303,7 @@ public static partial class DocumentFile
                     OnPath = ValidOnPath(d.OnPath, label),
                 };
                 break;
-            default: throw new CommandException($"Object {label}: unknown type '{d.Type}' (rectangle, ellipse, image, path, group, text).");
+            default: throw new CommandException($"Object {label}: unknown type '{d.Type}' (rectangle, ellipse, image, path, group, clip, text).");
         }
 
         obj.Id = d.Id;

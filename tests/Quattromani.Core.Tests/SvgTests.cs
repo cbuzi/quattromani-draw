@@ -75,6 +75,27 @@ public class SvgTests
     }
 
     [Fact]
+    public void Quattro_Clip_exports_a_clipPath_and_a_simple_clip_path_imports_as_a_clip()
+    {
+        var bus = T.NewBus();
+        bus.Rect("photo", -50, -50, 200, 200, "#00FF00");
+        bus.Execute([new CreateShape { Type = "ellipse", Name = "frame", X = 0, Y = 0, Width = 100, Height = 100, Fill = "#FF0000", Stroke = "#000000", StrokeWidth = 4 }]);
+        bus.Execute([new CreateClip { Container = "frame", Contents = ["photo"] }]);
+
+        var svg = SvgFile.Export(bus.Document);
+        Assert.Contains("<clipPath", svg);
+        Assert.Contains("clip-path=\"url(#clip", svg);
+
+        var other = T.NewBus();
+        var group = Import(other, svg, out var notes);
+        Assert.DoesNotContain(notes ?? [], n => n.Contains("clip-path"));
+        var clip = Assert.Single(group.Children.SelectMany(Document.SelfAndDescendants).OfType<ClipObject>());
+        Assert.IsType<EllipseObject>(clip.Shape);
+        T.AssertBox(new(0, 0, 100, 100), other.Document.PageBounds(clip));
+        Assert.Equal("photo", Assert.Single(clip.Children.SelectMany(Document.SelfAndDescendants), o => o.Name != null).Name);
+    }
+
+    [Fact]
     public void Import_of_something_that_is_not_svg_fails_clearly()
     {
         var bus = T.NewBus();

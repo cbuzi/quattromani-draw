@@ -31,12 +31,12 @@ SVG import/export lives in Core as long as it stays small.
 4. **Versioning**: every applied command increments the document version. It must be possible to get the changes since version N.
 5. **Stable IDs** for every object, plus an optional semantic `name` ("logo", "title") usable for addressing.
 6. **Thread safety**: MCP commands arrive from non-UI threads and must be serialized towards the UI dispatcher (or a lock on the document).
-7. The **internal model is a superset of SVG**. Advanced features (Quattro-Clip, envelopes, blends, contours) will be modeled as real objects; they are flattened on SVG export.
+7. The **internal model is a superset of SVG**. Advanced features (Quattro-Clip, envelopes, blends, contours) are modeled as real objects; they are flattened on SVG export.
 
 ## Document model
 
 - `Document` → pages → layers → objects
-- Objects: `Rectangle`, `Ellipse`, `Path` (bezier), `Group`, `Text`, `Image`
+- Objects: `Rectangle`, `Ellipse`, `Path` (bezier), `Group`, `Clip` (Quattro-Clip: a container shape with the objects clipped by it; commands `clip.create`, `clip.release`, `clip.set`), `Text`, `Image`
 - Style: fill (solid color, gradients, patterns), stroke (color, width, dash, cap, join), opacity
 - Transform: affine matrix per object
 

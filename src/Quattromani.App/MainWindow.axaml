@@ -57,6 +57,15 @@
                             <TextBlock Text="Ungroup" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Button>
+                    <Button x:Name="ClipButton" Classes="tb" ToolTip.Tip="Quattro-Clip: put the selected objects inside the topmost selected shape; with a clip selected, release it (Ctrl/Cmd+Alt+G)">
+                        <StackPanel Spacing="3">
+                            <Grid Width="26" Height="24" HorizontalAlignment="Center">
+                                <Path Data="M13,2 A10,10 0 1 1 13,22 A10,10 0 1 1 13,2 Z" StrokeThickness="1.6" Stroke="{Binding $parent[Button].Foreground}" />
+                                <Path Data="M1,9 H17 V19 H1 Z" StrokeThickness="1.4" StrokeDashArray="2.5,2" StrokeJoin="Round" Stroke="{Binding $parent[Button].Foreground}" />
+                            </Grid>
+                            <TextBlock Text="Clip" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="ArrangeButton" Classes="tb" ToolTip.Tip="Stacking order of the selected objects">
                         <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedLeft">

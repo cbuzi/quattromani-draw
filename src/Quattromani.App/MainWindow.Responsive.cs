@@ -25,7 +25,7 @@ public partial class MainWindow
     void ApplyWidthTiers(double w)
     {
         AgentLabel.IsVisible = w >= 1050;
-        foreach (var b in new[] { GroupButton, UngroupButton, ArrangeButton, AlignButton })
+        foreach (var b in new[] { GroupButton, UngroupButton, ClipButton, ArrangeButton, AlignButton })
             if (b.Content is StackPanel sp)
                 foreach (var t in sp.Children.OfType<TextBlock>()) t.IsVisible = w >= 1150;
         CursorText.IsVisible = w >= 1000;

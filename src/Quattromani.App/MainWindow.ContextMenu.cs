@@ -11,6 +11,7 @@ public partial class MainWindow
     {
         var ids = Canvas.SelectedIds.ToList();
         var n = ids.Count;
+        var clip = n == 0 ? default : ClipState();
         var (groups, canConvert) = n == 0 ? (0, false) : _bus.Read(d =>
         {
             var objs = ids.Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().ToList();
@@ -49,9 +50,13 @@ public partial class MainWindow
                 Entry("Distribute horizontally", () => DistributeSelected("x", "gaps"), n >= 3),
                 Entry("Distribute vertically", () => DistributeSelected("y", "gaps"), n >= 3)));
             items.Add(Sub("Flip", Entry("Horizontally", () => FlipSelected("x")), Entry("Vertically", () => FlipSelected("y"))));
-            if (n >= 2 || groups > 0) items.Add(new Separator());
+            if (n >= 2 || groups > 0 || clip.CanRelease) items.Add(new Separator());
             if (n >= 2) items.Add(Entry("Group", Group, gesture: Key_(Avalonia.Input.Key.G)));
             if (groups > 0) items.Add(Entry("Ungroup", Ungroup, gesture: Key_(Avalonia.Input.Key.G, KeyModifiers.Shift)));
+            if (n == 1 && Canvas.IsolatedId == null && (groups == 1 || clip.Locked != null)) items.Add(Entry("Edit contents", () => Canvas.EnterIsolation(ids[0])));
+            if (clip.CanPlace) items.Add(Entry("Place inside container", PlaceInside, gesture: Key_(Avalonia.Input.Key.G, KeyModifiers.Alt)));
+            if (clip.CanRelease) items.Add(Entry("Release clip", ReleaseClips, gesture: Key_(Avalonia.Input.Key.G, KeyModifiers.Alt | KeyModifiers.Shift)));
+            if (clip.Locked is { } locked) items.Add(Entry(locked ? "Unlock contents (move the container only)" : "Lock contents to container", ToggleClipLock));
             if (n >= 2)
                 items.Add(Sub("Combine shapes", Entry("Weld", () => RunBoolean("weld")), Entry("Trim", () => RunBoolean("trim")),
                     Entry("Intersect", () => RunBoolean("intersect")), Entry("Subtract", () => RunBoolean("subtract"))));

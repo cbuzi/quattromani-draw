@@ -121,6 +121,36 @@ public sealed class CanvasView : Control
     bool _showPill = true;
 
     public CommandBus? Bus { get; set; }
+
+    /// <summary>Id of the top-level group or clip whose contents are being edited (the rest of the drawing is dimmed); null = normal editing.</summary>
+    public string? IsolatedId { get; private set; }
+    public event Action? IsolationChanged;
+
+    /// <summary>Starts editing the contents of a group or Quattro-Clip.</summary>
+    public void EnterIsolation(string id)
+    {
+        if (IsolatedId == id) return;
+        IsolatedId = id;
+        SetSelection([]);
+        IsolationChanged?.Invoke();
+        InvalidateVisual();
+    }
+
+    /// <summary>Back to normal editing; the group or clip gets selected.</summary>
+    public void ExitIsolation()
+    {
+        if (IsolatedId is not { } id) return;
+        IsolatedId = null;
+        SetSelection([id]);
+        IsolationChanged?.Invoke();
+        InvalidateVisual();
+    }
+
+    /// <summary>Leaves the isolation if its object no longer exists.</summary>
+    public void ValidateIsolation(ICollection<string> valid)
+    {
+        if (IsolatedId is { } id && !valid.Contains(id)) { IsolatedId = null; IsolationChanged?.Invoke(); }
+    }
     public IReadOnlyList<string> SelectedIds => _selection;
     /// <summary>The selected id, only if the selection is exactly one object.</summary>
     public string? SelectedId => _selection.Count == 1 ? _selection[0] : null;
@@ -181,13 +211,21 @@ public sealed class CanvasView : Control
     /// <summary>Where to show a text's editor: top-left corner on screen and rotation in degrees.</summary>
     public (Point TopLeft, double Rotation)? EditorPlacement(string id)
     {
-        var it = Bus?.Read(d => d.Objects.FirstOrDefault(o => o.Id == id) is { } o ? Item.From(o) : null);
+        var it = Bus?.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id) is { } o ? Snap(d, o) : null);
         if (it == null) return null;
         var p = PointOn(it, 0, 0);
         return (DocToScreen(new Point(p.X, p.Y)), Math.Atan2(it.M.M12, it.M.M11) * 180 / Math.PI);
     }
 
-    bool IsText(string id) => Bus?.Read(d => d.Objects.FirstOrDefault(o => o.Id == id) is TextObject) ?? false;
+    string? _dropId; // Alt-drag: the shape under the pointer
+
+    /// <summary>The shape (or clip) under the point that can take the dragged selection inside it.</summary>
+    string? DropTarget(Point doc) => IsolatedId != null ? null : Bus?.Read(d =>
+        d.PickableObjects.Reverse().FirstOrDefault(o => o is RectangleObject or EllipseObject or PathObject or ClipObject && !_selection.Contains(o.Id) && Contains(o, new((float)doc.X, (float)doc.Y), 0))?.Id);
+
+    bool IsParent(string id) => Bus?.Read(d => d.Objects.FirstOrDefault(o => o.Id == id) is ParentObject) ?? false;
+
+    bool IsText(string id) => Bus?.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id) is TextObject) ?? false;
 
     /// <summary>Edits the selected text (Enter / F2).</summary>
     public void EditSelectedText()
@@ -338,7 +376,21 @@ public sealed class CanvasView : Control
 
     public void SelectAll() => SetSelection(Bus?.Read(d => d.PickableObjects.Select(o => o.Id).ToList()) ?? []);
 
-    public void Select(string? id) => SetSelection(id is null ? [] : [id]);
+    /// <summary>Selection from the objects panel: an object inside a group or clip opens that group or clip for editing and selects the object.</summary>
+    public void SelectFromPanel(string? id)
+    {
+        var top = id == null ? null : Bus?.Read(d => d.Objects.FirstOrDefault(o => Document.SelfAndDescendants(o).Any(x => x.Id == id))?.Id);
+        if (top == null || top == id) { Select(id); return; }
+        if (IsolatedId != top) EnterIsolation(top);
+        SetSelection([id!]);
+    }
+
+    /// <summary>Selects one object from outside the canvas (panel, new object): this ends the editing of the contents of a group or clip.</summary>
+    public void Select(string? id)
+    {
+        if (IsolatedId != null) { IsolatedId = null; IsolationChanged?.Invoke(); }
+        SetSelection(id is null ? [] : [id]);
+    }
 
     public void SetSelection(IEnumerable<string> ids)
     {
@@ -412,7 +464,7 @@ public sealed class CanvasView : Control
         var ids = _selection.ToList();
         _moveBounds = Bus?.Read(d =>
         {
-            var boxes = ids.Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().Select(d.PageBounds).ToList();
+            var boxes = ids.Select(id => d.AllObjects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().Select(d.PageBounds).ToList();
             if (boxes.Count == 0) return default;
             var x0 = boxes.Min(b => b.X); var y0 = boxes.Min(b => b.Y);
             return new Box(x0, y0, boxes.Max(b => b.X + b.Width) - x0, boxes.Max(b => b.Y + b.Height) - y0);
@@ -478,8 +530,15 @@ public sealed class CanvasView : Control
 
     Point ToDoc(Point screen) => new((screen.X - _pan.X) / _zoom, (screen.Y - _pan.Y) / _zoom);
 
-    string? HitTest(Point doc) =>
-        Bus?.Read(d => d.PickableObjects.Reverse().FirstOrDefault(o => Contains(o, new((float)doc.X, (float)doc.Y), 5 / _zoom))?.Id);
+    string? HitTest(Point doc) => Bus?.Read(d =>
+    {
+        var p = new Vector2((float)doc.X, (float)doc.Y);
+        if (IsolatedId == null) return d.PickableObjects.Reverse().FirstOrDefault(o => Contains(o, p, 5 / _zoom))?.Id;
+        // Isolated: only the contents of the group or clip can be picked.
+        if (d.Objects.FirstOrDefault(o => o.Id == IsolatedId) is not ParentObject iso || !Matrix3x2.Invert(iso.ChildSpace, out var inv)) return null;
+        var local = Vector2.Transform(p, inv);
+        return iso.Children.AsEnumerable().Reverse().FirstOrDefault(c => !c.Hidden && !d.IsLocked(c) && Contains(c, local, 5 / _zoom))?.Id;
+    });
 
     // The point is brought into the object's local space, so it also works with rotated objects and inside groups.
     static bool Contains(SceneObject o, Vector2 p, double tolerance)
@@ -492,6 +551,16 @@ public sealed class CanvasView : Control
                 if (!Matrix3x2.Invert(g.Fit, out var fitInv)) return false;
                 var c = Vector2.Transform(l, fitInv);
                 return g.Children.Any(ch => Contains(ch, c, tolerance));
+            case ClipObject clip: // the area of the container, filled or not
+            {
+                if (!Matrix3x2.Invert(clip.Fit, out var clipInv)) return false;
+                var cl = Vector2.Transform(l, clipInv);
+                if (clip.Shape is not PathObject sp) return Contains(clip.Shape, cl, tolerance);
+                if (!Matrix3x2.Invert(sp.Transform, out var spInv)) return false;
+                var sl = Vector2.Transform(cl, spInv);
+                using var outline = SceneRenderer.BuildPath(sp.Segments, sp.Fit);
+                return outline.Contains(sl.X, sl.Y);
+            }
             case PathObject po:
             {
                 using var path = SceneRenderer.BuildPath(po.Segments, po.Fit);
@@ -520,7 +589,10 @@ public sealed class CanvasView : Control
     }
 
     Item? SnapshotSelected() =>
-        SelectedId is { } id ? Bus?.Read(d => d.Objects.FirstOrDefault(o => o.Id == id) is { } o ? Item.From(o) : null) : null;
+        SelectedId is { } id ? Bus?.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == id) is { } o ? Snap(d, o) : null) : null;
+
+    /// <summary>Snapshot with the matrix to page space (for an object inside a group or clip, its own transform is only local).</summary>
+    static Item Snap(Document d, SceneObject o) => Item.From(o) with { M = o.Transform * d.ParentMatrix(o) };
 
     /// <summary>Handle under the cursor (tolerance in screen pixels), if a single object is selected.</summary>
     (Handle Handle, Item Item)? HitHandle(Point screen)
@@ -634,9 +706,15 @@ public sealed class CanvasView : Control
             }
             else if (HitTest(ToDoc(pt.Position)) is { } hit)
             {
+                if (e.ClickCount >= 2 && !shift && IsolatedId == null && IsParent(hit)) // double-click on a group or clip: edit its contents
+                {
+                    EnterIsolation(hit);
+                    if (HitTest(ToDoc(pt.Position)) is { } inner) SetSelection([inner]);
+                    return;
+                }
                 if (e.ClickCount >= 2 && !shift && IsText(hit)) // double-click on a text: edit
                 {
-                    Select(hit);
+                    SetSelection([hit]);
                     TextEditRequested?.Invoke(new TextEditRequest(hit, default, null));
                     return;
                 }
@@ -651,6 +729,8 @@ public sealed class CanvasView : Control
             }
             else
             {
+                // Isolated: a click outside the contents goes back to normal editing and is handled again there.
+                if (IsolatedId != null) { ExitIsolation(); OnPointerPressed(e); return; }
                 // Background: rectangle selection (Shift to add).
                 if (!shift) SetSelection([]);
                 _marqueeAdd = shift;
@@ -796,14 +876,14 @@ public sealed class CanvasView : Control
 
     FillHandle? FillHitHandle(Point screen)
     {
-        if (SnapshotSelected() is not { } it || it.Kind == Kind.Group || ParseFill(it.Fill) is not { } g) return null;
+        if (SnapshotSelected() is not { } it || it.Kind is Kind.Group or Kind.Clip || ParseFill(it.Fill) is not { } g) return null;
         return BuildFillView(it, g).Handles.Where(h => Near(h.Pos, screen)).OrderBy(h => h.Part == FillPart.Stop ? 0 : 1).FirstOrDefault();
     }
 
     void FillPress(Point screen, int clickCount)
     {
         var it = SnapshotSelected();
-        var g = it is { Kind: not Kind.Group } ? ParseFill(it.Fill) : null;
+        var g = it is { Kind: not (Kind.Group or Kind.Clip) } ? ParseFill(it.Fill) : null;
         if (it != null && g != null)
         {
             if (FillHitHandle(screen) is { } h)
@@ -818,8 +898,8 @@ public sealed class CanvasView : Control
         }
 
         var hit = HitTest(ToDoc(screen));
-        if (hit != null && hit != SelectedId) { Select(hit); return; } // another object: we work on that one
-        if (it != null && it.Kind != Kind.Group && hit == it.Id)
+        if (hit != null && hit != SelectedId) { SetSelection([hit]); return; } // another object: we work on that one
+        if (it != null && it.Kind is not (Kind.Group or Kind.Clip) && hit == it.Id)
         {
             // Dragging over the object draws a new gradient (like the interactive fill tool of classic vector editors).
             _fillItem = it; _fillBase = g; _fillHit = null;
@@ -1041,7 +1121,7 @@ public sealed class CanvasView : Control
 
         if (HitTest(ToDoc(screen)) is { } obj)
         {
-            if (obj != SelectedId) Select(obj); // another object: show its nodes
+            if (obj != SelectedId) SetSelection([obj]); // another object: show its nodes
             return;
         }
         if (!shift) _nodeSel.Clear();
@@ -1213,6 +1293,7 @@ public sealed class CanvasView : Control
         {
             _moveOffset = (pos - _start) / _zoom;
             SnapMove();
+            _dropId = e.KeyModifiers.HasFlag(KeyModifiers.Alt) ? DropTarget(ToDoc(pos)) : null;
         }
         else if (_drag is Drag.Create or Drag.TextBox)
             _createEnd = ConstrainCreate(SnapPoint(ToDoc(pos)), shift);
@@ -1270,7 +1351,7 @@ public sealed class CanvasView : Control
             e.Pointer.Capture(null);
             _rightDown = null;
             // Right click on an unselected object selects it; on a selected one keeps the selection; on empty space it keeps it too.
-            if (HitTest(ToDoc(down)) is { } hit && !_selection.Contains(hit)) Select(hit);
+            if (HitTest(ToDoc(down)) is { } hit && !_selection.Contains(hit)) SetSelection([hit]);
             ContextPoint = ToDoc(down);
             ContextMenuRequested?.Invoke();
             return;
@@ -1396,7 +1477,14 @@ public sealed class CanvasView : Control
             var (dx, dy) = (_moveOffset.X, _moveOffset.Y);
             var ids = _selection.ToList();
             _drag = Drag.None; // the preview is no longer needed: the document is about to change
-            Try(new MoveObjects { Targets = ids, Dx = dx, Dy = dy }); // one drag = one undo
+            var drop = e.KeyModifiers.HasFlag(KeyModifiers.Alt) ? DropTarget(ToDoc(e.GetPosition(this))) : null;
+            var delta = new Vector2((float)dx, (float)dy);
+            if (IsolatedId != null && Bus?.Read(d => d.AllObjects.FirstOrDefault(o => o.Id == ids[0]) is { } o && Matrix3x2.Invert(d.ParentMatrix(o), out var inv) ? inv : (Matrix3x2?)null) is { } toLocal)
+                delta = Vector2.TransformNormal(delta, toLocal); // the drag is in page space, the command in the container's space
+            var move = new MoveObjects { Targets = ids, Dx = delta.X, Dy = delta.Y };
+            // Alt + drop on a shape: the objects go inside it (Quattro-Clip), in the same undo step as the move.
+            if (drop != null && Try(move, new CreateClip { Container = drop, Contents = ids }) != null) SetSelection([drop]);
+            else if (drop == null) Try(move); // one drag = one undo
         }
         else if (_drag == Drag.Resize && _dragItem is { } it)
         {
@@ -1412,6 +1500,7 @@ public sealed class CanvasView : Control
             Try(new RotateObjects { Targets = [rit.Id], Degrees = _rotDelta });
         }
         _moveOffset = default;
+        _dropId = null;
         _snapLineX = _snapLineY = null;
         _dragItem = null;
         _drag = Drag.None;
@@ -1482,6 +1571,40 @@ public sealed class CanvasView : Control
         return it with { X = b.X, Y = b.Y, W = b.Width, H = b.Height };
     }
 
+    /// <summary>
+    /// Editing the contents of a group or clip: the selected contents get the gesture preview (inside their parent), the rest of the drawing is dimmed
+    /// and, for a clip, the parts of the contents outside the container are shown faintly. Returns the selected contents in page space (for the handles).
+    /// </summary>
+    List<Item> Isolate(List<Item> items)
+    {
+        var ix = items.FindIndex(i => i.Id == IsolatedId);
+        if (ix < 0) return [];
+        var iso = items[ix];
+        var space = iso.Kind == Kind.Clip && !iso.LockContents ? Matrix3x2.Identity : iso.Fit * iso.M; // contents' space -> page
+        var nested = new List<Item>();
+        if (Matrix3x2.Invert(space, out var back))
+            iso = iso with
+            {
+                Children = iso.Children!.Select(c =>
+                {
+                    if (!_selection.Contains(c.Id)) return c;
+                    var p = Preview(c with { M = c.M * space });
+                    nested.Add(p);
+                    return p with { M = p.M * back };
+                }).ToList(),
+            };
+        for (var i = 0; i < items.Count; i++)
+            if (i != ix) items[i] = items[i] with { Opacity = items[i].Opacity * 0.3 };
+        items[ix] = iso;
+        if (iso.Kind == Kind.Clip)
+        {
+            var ghost = iso with { Id = "", Kind = Kind.Group, Container = null, Opacity = 0.25 };
+            if (!iso.LockContents) ghost = ghost with { M = Matrix3x2.Identity, Source = new(iso.X, iso.Y, iso.W, iso.H) };
+            items.Insert(ix, ghost);
+        }
+        return nested;
+    }
+
     static bool HasId(Item it, string id) => it.Id == id || (it.Children?.Any(c => HasId(c, id)) ?? false);
 
     public override void Render(DrawingContext context)
@@ -1493,6 +1616,7 @@ public sealed class CanvasView : Control
         if (_hiddenId != null) items.RemoveAll(i => i.Id == _hiddenId);
         for (var i = 0; i < items.Count; i++)
             if (_selection.Contains(items[i].Id)) items[i] = Preview(items[i]);
+        var nestedSel = IsolatedId == null ? [] : Isolate(items);
 
         // Node tool: model to show (the one being edited, if any) and preview of the edited path.
         List<SubPath>? nodeModel = null;
@@ -1512,7 +1636,7 @@ public sealed class CanvasView : Control
 
         // Fill tool: preview of the gradient being edited and handles.
         FillView? fillView = null;
-        if (Tool == Tool.Fill && SelectedId != null && items.FindIndex(i => i.Id == SelectedId) is var fk and >= 0 && items[fk].Kind != Kind.Group)
+        if (Tool == Tool.Fill && SelectedId != null && items.FindIndex(i => i.Id == SelectedId) is var fk and >= 0 && items[fk].Kind is not (Kind.Group or Kind.Clip))
         {
             var spec = _fillWork ?? ParseFill(items[fk].Fill);
             if (_fillWork != null) items[fk] = items[fk] with { Fill = Gradient.Format(_fillWork) };
@@ -1529,6 +1653,7 @@ public sealed class CanvasView : Control
                 .OrderByDescending(h => h.Alpha).FirstOrDefault();
             if (best.Alpha > 0) glow[it.Id] = (best.Alpha, ColorOf(best.Agent));
         }
+        if (_dropId != null && _drag == Drag.Move) glow[_dropId] = (1, new SKColor(0x3B, 0x82, 0xF6)); // Alt-drag: the shape that would take the selection
 
         // Pills: at most MaxPills, the most recent; on the same object they stack.
         var pills = new List<AgentPill>();
@@ -1566,7 +1691,7 @@ public sealed class CanvasView : Control
         }
         var overlay = new Overlay(guides, _showGrid ? GridSize : 0, _snapLineX, _snapLineY, UnitLabel);
         context.Custom(new SceneOp(new Rect(Bounds.Size), items, new HashSet<string>(_selection), _pan, _zoom,
-            ActualThemeVariant == ThemeVariant.Dark, glow, gesture, PageBox(), _pageView, overlay, pills));
+            ActualThemeVariant == ThemeVariant.Dark, glow, gesture, PageBox(), _pageView, overlay, pills, nestedSel));
     }
 
     // Gestures in progress to draw as a preview.
@@ -1606,7 +1731,7 @@ public sealed class CanvasView : Control
     }
 
     sealed class SceneOp(Rect bounds, List<Item> items, HashSet<string> selection, Point pan, double zoom, bool dark,
-        Dictionary<string, (float Alpha, SKColor Color)> glow, Gesture gesture, Box page, PageView pageView, Overlay overlay, List<AgentPill> pills)
+        Dictionary<string, (float Alpha, SKColor Color)> glow, Gesture gesture, Box page, PageView pageView, Overlay overlay, List<AgentPill> pills, List<Item> nestedSel)
         : ICustomDrawOperation
     {
         static readonly SKColor Accent = new(0x3B, 0x82, 0xF6);
@@ -1684,7 +1809,7 @@ public sealed class CanvasView : Control
             foreach (var pill in pills) DrawPill(canvas, paint, pill);
 
             // Selection: one object = oriented outline and handles; several objects = outlines and overall box.
-            var sel = items.Where(i => selection.Contains(i.Id)).ToList();
+            var sel = items.Where(i => selection.Contains(i.Id)).Concat(nestedSel).ToList();
             if (gesture.FillMode)
             {
                 foreach (var it in sel) DrawOutline(canvas, paint, it); // fill tool: outline + gradient handles

@@ -65,7 +65,7 @@ public sealed class CommandBus(Document document)
             Record(applied, author, "do");
             PushUndo(applied);
             _redo.Clear();
-            result = new(document.Version, applied.SelectMany(c => c.CreatedIds).ToList());
+            result = new(document.Version, applied.SelectMany(c => c.CreatedIds).Where(id => id != "").Distinct().ToList());
         }
         Changed?.Invoke();
         return result;

@@ -5,14 +5,14 @@ using SkiaSharp;
 
 namespace Quattromani.App;
 
-enum Kind { Rectangle, Ellipse, Path, Group, Text, Image }
+enum Kind { Rectangle, Ellipse, Path, Group, Text, Image, Clip }
 
 sealed record TextInfo(List<TextLine> Lines, TextStyle Style);
 
 // Immutable copy of the objects: rendering runs on another thread.
 sealed record Item(string Id, Kind Kind, double X, double Y, double W, double H, Matrix3x2 M,
     string? Fill, string? Stroke, double StrokeWidth, Box Source, List<PathSeg>? Segments, List<Item>? Children,
-    string? NodeKinds = null, TextInfo? Text = null, byte[]? Image = null, double Opacity = 1, double[]? Dash = null, string? Cap = null, string? Join = null, double Radius = 0)
+    string? NodeKinds = null, TextInfo? Text = null, byte[]? Image = null, double Opacity = 1, double[]? Dash = null, string? Cap = null, string? Join = null, double Radius = 0, Item? Container = null, bool LockContents = true)
 {
     public Box Bounds => SceneObject.BoundsOf(X, Y, W, H, M);
     public Matrix3x2 Fit => SceneObject.FitMatrix(Source, new(X, Y, W, H));
@@ -30,6 +30,8 @@ sealed record Item(string Id, Kind Kind, double X, double Y, double W, double H,
             t.Source, null, null, Text: new TextInfo(t.Lines, t.Style)),
         GroupObject g => new(o.Id, Kind.Group, o.X, o.Y, o.Width, o.Height, o.Transform, o.Fill, o.Stroke, o.StrokeWidth,
             g.Source, null, g.Children.Where(c => !c.Hidden).Select(From).ToList()),
+        ClipObject c => new(o.Id, Kind.Clip, o.X, o.Y, o.Width, o.Height, o.Transform, o.Fill, o.Stroke, o.StrokeWidth,
+            c.Source, null, c.Children.Where(ch => !ch.Hidden).Select(From).ToList(), Container: From(c.Shape), LockContents: c.LockContents),
         ImageObject im => new(o.Id, Kind.Image, o.X, o.Y, o.Width, o.Height, o.Transform, o.Fill, o.Stroke, o.StrokeWidth,
             default, null, null, Image: im.Data),
         _ => new(o.Id, o is EllipseObject ? Kind.Ellipse : Kind.Rectangle, o.X, o.Y, o.Width, o.Height, o.Transform,
@@ -70,9 +72,28 @@ static class SceneRenderer
         using var layerPaint = it.Opacity < 1 ? new SKPaint { Color = new SKColor(255, 255, 255, (byte)Math.Round(Math.Clamp(it.Opacity, 0, 1) * 255)) } : null;
         if (layerPaint != null) canvas.SaveLayer(layerPaint);
         canvas.Save();
+        var outer = canvas.TotalMatrix;
         var m = ToSk(it.M);
         canvas.Concat(in m);
-        if (it.Kind == Kind.Group)
+        if (it.Kind == Kind.Clip)
+        {
+            var fit = ToSk(it.Fit);
+            canvas.Concat(in fit);
+            var space = canvas.TotalMatrix;
+            // The container's fill goes under the contents, its stroke above them; the contents are clipped by its outline.
+            var shape = it.Container!;
+            DrawItem(canvas, paint, shape with { StrokeWidth = 0 }, vectorPatterns);
+            var sm = ToSk(shape.M);
+            canvas.Concat(in sm);
+            using (var outline = ShapePath(shape)) canvas.ClipPath(outline, antialias: true);
+            canvas.SetMatrix(it.LockContents ? space : outer); // the clip stays: it is kept in device space
+            foreach (var child in it.Children!) DrawItem(canvas, paint, child, vectorPatterns);
+            canvas.Restore();
+            canvas.Save();
+            canvas.SetMatrix(space);
+            DrawItem(canvas, paint, shape with { Fill = null }, vectorPatterns);
+        }
+        else if (it.Kind == Kind.Group)
         {
             var fit = ToSk(it.Fit);
             canvas.Concat(in fit);
@@ -204,17 +225,7 @@ static class SceneRenderer
         var cells = Math.Ceiling((maxU - minU) / s) * Math.Ceiling((maxV - minV) / s);
         if (cells > 40000) return false;
 
-        using var clip = new SKPath();
-        var r = SKRect.Create((float)it.X, (float)it.Y, (float)it.W, (float)it.H);
-        switch (it.Kind)
-        {
-            case Kind.Ellipse: clip.AddOval(r); break;
-            case Kind.Path: clip.AddPath(BuildPath(it.Segments!, it.Fit)); break;
-            default:
-                if (it.Radius > 0) clip.AddRoundRect(r, (float)it.Radius, (float)it.Radius);
-                else clip.AddRect(r);
-                break;
-        }
+        using var clip = ShapePath(it);
 
         paint.Shader?.Dispose();
         paint.Shader = null;
@@ -251,6 +262,23 @@ static class SceneRenderer
         }
         canvas.Restore();
         return true;
+    }
+
+    /// <summary>Outline of a rectangle, ellipse or path, in the item's own space.</summary>
+    static SKPath ShapePath(Item it)
+    {
+        var path = new SKPath();
+        var r = SKRect.Create((float)it.X, (float)it.Y, (float)it.W, (float)it.H);
+        switch (it.Kind)
+        {
+            case Kind.Ellipse: path.AddOval(r); break;
+            case Kind.Path: path.AddPath(BuildPath(it.Segments!, it.Fit)); break;
+            default:
+                if (it.Radius > 0) path.AddRoundRect(r, (float)it.Radius, (float)it.Radius);
+                else path.AddRect(r);
+                break;
+        }
+        return path;
     }
 
     static void DrawShape(SKCanvas canvas, SKPaint paint, Item it)

@@ -15,8 +15,8 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
     [Description("""
         Returns the current document as compact JSON: {"version":N,"page":{"width":W,"height":H,"guides":[{"axis":"x","position":100}]},"objects":[{id,name,type,bounds:[x,y,width,height],fill,stroke,strokeWidth}]}.
         All coordinates and sizes are document pixels (96 dpi, like CSS px); the page starts at (0,0) at the top-left and extends to (width,height) (A4 portrait = 793.7 x 1122.52). Objects may lie outside the page.
-        type is "rectangle", "ellipse", "path", "text", "image" or "group". Images include `pixels` ([w,h] of the embedded bitmap; the data itself is never returned). Texts include `text`, `fontFamily`, `fontSize` (and bold/italic/align when set); their fill is the text color. Paths include `d` (SVG path data in page coordinates, absolute M/L/C/Z; very large paths report only `nodes` instead);
-        groups include `children` (same structure, listed bottom to top).
+        type is "rectangle", "ellipse", "path", "text", "image", "group" or "clip" (Quattro-Clip). Images include `pixels` ([w,h] of the embedded bitmap; the data itself is never returned). Texts include `text`, `fontFamily`, `fontSize` (and bold/italic/align when set); their fill is the text color. Paths include `d` (SVG path data in page coordinates, absolute M/L/C/Z; very large paths report only `nodes` instead);
+        groups include `children` (same structure, listed bottom to top). A clip has a `container` (the shape that clips, without id: same fields as an object) and `children` (the clipped contents; `lockContents`:false appears when they do not follow the container); its bounds are the container's.
         Style extras appear only when not default: `dash` ([dash,gap,...] px), `cap`, `join`, `opacity`. `bounds` is the axis-aligned box on the page (also for children of groups). Rotated objects also report `rotation` (degrees, clockwise) and `size` ([width,height] of the object itself, before rotation).
         With more than one layer (or a hidden/locked one) the result also has `layers` ([{name,visible?,locked?,active?}] from bottom to top) and each top-level object has `layer`; objects with their own flag report `hidden`/`locked`.
         Objects are listed bottom to top across layers (the last one is drawn on top). Bounds are in document pixels, y grows downward.
@@ -32,11 +32,11 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         objects = d.Pages[0].Layers.SelectMany(l => l.Objects.Select(o => Describe(o, Matrix3x2.Identity) with { Layer = d.Pages[0].Layers.Count > 1 ? l.Name : null })).ToList(),
     }, Json.Options));
 
-    sealed record ObjInfo(string Id, string? Name, string Type, double[] Bounds, double? Rotation, double[]? Size,
+    sealed record ObjInfo(string? Id, string? Name, string Type, double[] Bounds, double? Rotation, double[]? Size,
         string? Fill, string? Stroke, double? StrokeWidth, string? D, List<ObjInfo>? Children, int? Nodes,
         int[]? Pixels = null, string? Text = null, string? FontFamily = null, double? FontSize = null, bool? Bold = null, bool? Italic = null, string? Align = null, object? OnPath = null,
         string? Layer = null, bool? Hidden = null, bool? Locked = null,
-        double[]? Dash = null, string? Cap = null, string? Join = null, double? Opacity = null, double? Radius = null);
+        double[]? Dash = null, string? Cap = null, string? Join = null, double? Opacity = null, double? Radius = null, ObjInfo? Container = null, bool? LockContents = null);
 
     // `parent` brings us from the container's (group's) space to page space.
     // A traced path can have thousands of nodes: beyond this threshold get_document does not report `d` (only `nodes`).
@@ -49,18 +49,19 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         var rotation = Math.Atan2(world.M12, world.M11) * 180 / Math.PI;
         var rotated = Math.Abs(rotation) > 0.005;
         static double R(double v) => Math.Round(v, 2);
-        return new ObjInfo(o.Id, o.Name, o.Type, [R(b.X), R(b.Y), R(b.Width), R(b.Height)],
+        return new ObjInfo(o.Id == "" ? null : o.Id, o.Name, o.Type, [R(b.X), R(b.Y), R(b.Width), R(b.Height)],
             rotated ? R(rotation) : null, rotated ? [R(o.Width), R(o.Height)] : null,
             o.Fill, o.Stroke, o.StrokeWidth == 0 ? null : o.StrokeWidth,
             o is PathObject { Segments.Count: <= MaxPathSegments } p ? PathData.ToString(PathData.Transform(p.Segments, p.Fit * world)) : null,
-            o is GroupObject g ? g.Children.Select(c => Describe(c, g.Fit * world)).ToList() : null,
+            o is ParentObject g ? g.Children.Select(c => Describe(c, g.ChildSpace * parent)).ToList() : null,
             o is PathObject { Segments.Count: > MaxPathSegments } big ? big.Segments.Count : null,
             o is ImageObject im ? [im.PixelWidth, im.PixelHeight] : null,
             (o as TextObject)?.Text, (o as TextObject)?.FontFamily, (o as TextObject)?.FontSize,
             o is TextObject { Bold: true } ? true : null, o is TextObject { Italic: true } ? true : null, (o as TextObject)?.Align, (o as TextObject)?.OnPath is { } op ? new { path = op.PathId, offset = op.Offset == 0 ? null : (double?)R(op.Offset), align = op.Align == "start" ? null : op.Align, distance = op.Distance == 0 ? null : (double?)R(op.Distance), reverse = op.Reverse ? true : (bool?)null } : null,
             Hidden: o.Hidden ? true : null, Locked: o.Locked ? true : null,
             Dash: o.StrokeDash?.Select(R).ToArray(), Cap: o.StrokeCap == "butt" ? null : o.StrokeCap, Join: o.StrokeJoin == "miter" ? null : o.StrokeJoin, Opacity: o.Opacity == 1 ? null : R(o.Opacity),
-            Radius: o is RectangleObject { CornerRadius: > 0 } rr ? R(rr.EffectiveRadius) : null);
+            Radius: o is RectangleObject { CornerRadius: > 0 } rr ? R(rr.EffectiveRadius) : null,
+            Container: o is ClipObject clip ? Describe(clip.Shape, clip.Fit * world) : null, LockContents: o is ClipObject { LockContents: false } ? false : null);
     }
 
     // Some models send `commands` badly: as a string that holds the array, as a single command object, or wrapped in {"commands":[...]}.
@@ -99,7 +100,7 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
           {"cmd":"shape.create","type":"path","name":"roof","d":"M 0 60 L 50 0 L 100 60 Z","fill":"#B91C1C"}   (a path takes its position from `d`: omit x/y/width/height; with neither fill nor stroke it gets a black stroke)
           {"cmd":"shape.create","type":"image","name":"sketch","src":"/Users/me/sketch.png","x":0,"y":0,"width":400}   (embeds a bitmap: PNG, JPEG, GIF, WebP or BMP; `src` = absolute file path or "data:image/png;base64,..."; omit width and height for the native size, give only one to keep the proportions; accepts rel; fill = background under transparent parts, stroke = frame. Handy as a reference to trace over: place it, call render, then draw vector shapes on top. Images move/resize/rotate/group/align like any object but cannot become paths or enter shape.boolean)
           {"cmd":"image.trace","target":"sketch","threshold":128,"smooth":1,"fill":"#000000","keepOriginal":true}   (vectorizes an imported image in black and white: dark pixels become ONE path with holes, drawn right above the image with the same position; returns the path id in `created`. threshold 1-255 = brightness below which a pixel is filled (default 128); "invert":true fills the light pixels instead; minArea = specks smaller than this many image pixels are ignored (default 4); smooth 0.2-5 = curve tolerance in image pixels, higher = fewer nodes and softer lines (default 1); keepOriginal:false removes the image. Transparent pixels count as empty. Good for line art, logos and sketches; photos give huge paths. Render to check, retry with another threshold if it is too thick or too thin)
-          {"cmd":"svg.import","src":"/Users/me/logo.svg","name":"logo","x":20,"y":20,"width":200}   (imports an SVG file, or inline markup with "svg":"<svg ...>", as ONE group: shapes, paths, groups, text, embedded images, gradients, <use> and class-based CSS are kept as editable objects; clip-paths, masks, filters, dashes and evenodd fills are not supported and reported in `notes` in the result. x,y,width,height give the position and size of the artwork's bounding box (give only width or only height to keep the proportions); omit them to keep the SVG's own coordinates and size; accepts rel. Returns the group id in `created`. Great for icons and logos: import, then render to check)
+          {"cmd":"svg.import","src":"/Users/me/logo.svg","name":"logo","x":20,"y":20,"width":200}   (imports an SVG file, or inline markup with "svg":"<svg ...>", as ONE group: shapes, paths, groups, text, embedded images, gradients, <use> and class-based CSS are kept as editable objects; a clip-path made of a single rectangle, ellipse or path becomes a Quattro-Clip; other clip-paths, masks, filters and evenodd fills are not supported and reported in `notes` in the result. x,y,width,height give the position and size of the artwork's bounding box (give only width or only height to keep the proportions); omit them to keep the SVG's own coordinates and size; accepts rel. Returns the group id in `created`. Great for icons and logos: import, then render to check)
           STROKE STYLE and OPACITY (in shape.create and object.style): "dash":"solid"|"dashed"|"dotted"|"dashdot" (scaled to the stroke width) or numbers in px like "8 4" / "8 4 2 4"; "cap":"butt"|"round"|"square"; "join":"miter"|"round"|"bevel"; "opacity":0..1 for the whole object (on a group: its content together). Example: {"cmd":"object.style","targets":["road"],"stroke":"#FFFFFF","strokeWidth":3,"dash":"dashed","cap":"round","opacity":0.8}
           {"cmd":"shape.create","type":"line","x":10,"y":10,"width":200,"height":-50,"stroke":"#000000","strokeWidth":3}   (a line from (x,y) to (x+width,y+height); width/height may be negative; it is a path)
           {"cmd":"shape.create","type":"polygon","sides":6,"x":10,"y":10,"width":100,"height":90,"fill":"#22C55E"}   (regular polygon with `sides` 3-100, first vertex at the top, stretched to fill the box; it is a path)
@@ -124,6 +125,9 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
           {"cmd":"object.duplicate","targets":["sun"],"dx":120,"dy":0}   (copies with new ids, right above the originals; dx/dy default 20; a name "logo" becomes "logo 2", "logo 3"...; returns the new ids in `created`)
           {"cmd":"object.group","targets":["roof","wall"],"name":"house"}   (same layer/group only; returns the group id in `created`)
           {"cmd":"object.ungroup","targets":["house"]}   (children keep their look and position)
+          {"cmd":"clip.create","container":"frame","contents":["photo","logo"],"name":"card"}   (Quattro-Clip: puts the contents inside the shape `frame` (rectangle, ellipse or path, same level), so they are only visible within it. The frame becomes a type "clip" object that keeps its id and name (or takes `name`), at the frame's z-position; contents keep their place. If `frame` is already a clip the contents are added to it. Moving/resizing/rotating the clip moves its contents too; object.style on a clip changes the container (opacity applies to the whole clip). Edit a content with its own id: it can still be moved, restyled or deleted inside the clip; object.move of a content is in the clip's space)
+          {"cmd":"clip.release","targets":["card"]}   (dissolves the clip: the container is a normal shape again, under its contents, everything stays in place)
+          {"cmd":"clip.set","target":"card","lockContents":false}   (false: moving/resizing the clip moves only the container and the contents stay put, e.g. to slide a photo inside a frame; true = default; nothing moves when toggling)
           {"cmd":"shape.boolean","op":"weld","targets":["a","b"],"name":"merged"}   (op: weld = union; intersect; subtract = the lowest object minus all the others; trim = like subtract but the cutting objects stay)
           {"cmd":"path.set","target":"roof","d":"M 0 60 L 50 -10 L 100 60 Z"}   (replaces the geometry of a top-level path with new SVG data in page coordinates, i.e. what get_document reports in `d`; use it to move/add/remove nodes or reshape curves; accumulated move/rotation is baked into the data)
           {"cmd":"shape.toPath","targets":["sun"]}   (turns rectangles/ellipses into paths, keeping id, name, style and rotation, so they can be reshaped with path.set)
@@ -177,7 +181,7 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
             try { parsed.Add(el.Deserialize<Command>(Json.Options) ?? throw new JsonException("null command")); }
             catch (JsonException ex)
             {
-                throw new McpException($"commands[{i}] is invalid: {ex.Message} Valid commands: shape.create, object.move, object.style, object.resize, object.rotate, object.group, object.ungroup, object.duplicate, shape.boolean, path.set, shape.toPath, rect.corner, object.flip, image.trace, svg.import, layer.add, layer.set, layer.delete, layer.order, object.toLayer, object.state, object.place, text.set, text.onPath, page.set, object.rename, object.order, object.align, object.distribute, object.delete, guide.add, guide.move, guide.delete; each needs a \"cmd\" field.");
+                throw new McpException($"commands[{i}] is invalid: {ex.Message} Valid commands: shape.create, object.move, object.style, object.resize, object.rotate, object.group, object.ungroup, clip.create, clip.release, clip.set, object.duplicate, shape.boolean, path.set, shape.toPath, rect.corner, object.flip, image.trace, svg.import, layer.add, layer.set, layer.delete, layer.order, object.toLayer, object.state, object.place, text.set, text.onPath, page.set, object.rename, object.order, object.align, object.distribute, object.delete, guide.add, guide.move, guide.delete; each needs a \"cmd\" field.");
             }
             i++;
         }
