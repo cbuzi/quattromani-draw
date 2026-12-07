@@ -89,7 +89,7 @@ sealed class FileSession(CommandBus bus) : IFileService
         Notify();
     }
 
-    public void ExportPdf(string path) => WriteAtomic(path, tmp => PdfExporter.Export(bus, tmp, CurrentPath));
+    public void ExportPdf(string path, int imageQuality = 101) => WriteAtomic(path, tmp => PdfExporter.Export(bus, tmp, CurrentPath, imageQuality));
 
     public const int MaxPngSide = 8192;
 
@@ -116,14 +116,17 @@ sealed class FileSession(CommandBus bus) : IFileService
 /// <summary>Vector PDF: texts (embedded fonts), curves, gradients and patterns stay vector; the page has its real size.</summary>
 static class PdfExporter
 {
-    public static void Export(CommandBus bus, string path, string? sourceFile)
+    public static void Export(CommandBus bus, string path, string? sourceFile, int imageQuality)
     {
         var (items, page) = bus.Read(d => (d.RenderObjects.Select(Item.From).ToList(), (d.Pages[0].Width, d.Pages[0].Height)));
         const float PtPerPx = 72f / 96f; // the document is in px at 96 dpi, the PDF in points (1/72 of an inch)
 
         using var stream = File.Create(path);
-        using var pdf = SKDocument.CreatePdf(stream, new SKDocumentPdfMetadata
+        // Start from Default: a zero-initialized struct means EncodingQuality 0 (maximum JPEG compression) and RasterDpi 0.
+        // imageQuality: 101 = lossless, 1-100 = JPEG quality of the bitmaps.
+        using var pdf = SKDocument.CreatePdf(stream, SKDocumentPdfMetadata.Default with
         {
+            EncodingQuality = Math.Clamp(imageQuality, 1, 101),
             Title = sourceFile is null ? "Untitled" : Path.GetFileNameWithoutExtension(sourceFile),
             Creator = "Quattromani Draw",
             Producer = "Quattromani Draw (Skia/PDF)",

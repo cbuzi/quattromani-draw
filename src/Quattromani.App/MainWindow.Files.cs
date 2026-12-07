@@ -291,9 +291,10 @@ public partial class MainWindow
         CommitTextEdit();
         var path = await PickSaveAsync("Export PDF", SuggestedName(".pdf"), ".pdf", "PDF document");
         if (path == null) return;
+        if (await PdfQualityWindow.ShowAsync(this) is not { } quality) return;
         try
         {
-            await Task.Run(() => _files.ExportPdf(path));
+            await Task.Run(() => _files.ExportPdf(path, quality));
             ShowNotice($"Exported {Path.GetFileName(path)}", error: false);
         }
         catch (CommandException ex) { ShowNotice(ex.Message); }

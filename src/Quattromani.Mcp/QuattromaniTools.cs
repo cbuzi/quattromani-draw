@@ -265,12 +265,13 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         """)]
     public string ExportPdf(
         [Description("Absolute path ending in .pdf.")] string path,
-        [Description("Replace the file if it already exists.")] bool overwrite = false)
+        [Description("Replace the file if it already exists.")] bool overwrite = false,
+        [Description("Bitmap quality: 101 = lossless (default, larger file), 1-100 = JPEG quality (90 = high, 70 = compact).")] int imageQuality = 101)
     {
         CheckPath(path, ".pdf", mustExist: false);
         if (File.Exists(path) && !overwrite)
             throw new McpException($"{path} already exists. Choose another name, or pass overwrite=true only if the user asked to replace it.");
-        Guard(() => { files.ExportPdf(path); return 0; });
+        Guard(() => { files.ExportPdf(path, imageQuality); return 0; });
         return JsonSerializer.Serialize(new { path }, Json.Options);
     }
 

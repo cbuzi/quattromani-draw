@@ -11,7 +11,8 @@ public interface IFileService
     void Open(string path);
     /// <summary>New empty document.</summary>
     void New();
-    void ExportPdf(string path);
+    /// <param name="imageQuality">Bitmaps: 101 = lossless, 1-100 = JPEG quality.</param>
+    void ExportPdf(string path, int imageQuality = 101);
     void ExportSvg(string path);
     /// <summary>PNG of the page: <paramref name="scale"/> pixels per document unit (1 = 96 dpi); background "#RRGGBB", "#RRGGBBAA" or "transparent" (null = transparent).</summary>
     /// <returns>Size of the image in pixels.</returns>
