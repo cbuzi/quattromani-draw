@@ -314,7 +314,12 @@ static class SceneRenderer
     {
         lock (Decoded)
         {
-            if (!Decoded.TryGetValue(data, out var img)) Decoded.Add(data, img = SKImage.FromEncodedData(data));
+            if (!Decoded.TryGetValue(data, out var img))
+            {
+                // Raster copy: FromEncodedData is lazy and Skia's cache would evict and re-decode big images on every frame.
+                using var lazy = SKImage.FromEncodedData(data);
+                Decoded.Add(data, img = lazy?.ToRasterImage(true));
+            }
             return img;
         }
     }
