@@ -18,6 +18,13 @@ public class App : Application
         public void Execute(object? parameter) => ShowAbout();
     }
 
+    static void CheckForUpdates()
+    {
+        if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: { } owner })
+            _ = UpdateChecker.CheckNowAsync(owner).ContinueWith(t =>
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => (owner as MainWindow)?.ShowNotice(t.Result, error: false)));
+    }
+
     public static void ShowAbout()
     {
         if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: { } owner })
@@ -53,6 +60,7 @@ public class App : Application
             NativeMenu.SetMenu(this, new NativeMenu
             {
                 Entry("About Quattromani Draw", ShowAbout),
+                Entry("Check for Updates…", CheckForUpdates),
                 new NativeMenuItemSeparator(),
                 Entry("Hide Quattromani Draw", MacApp.Hide, Key.H),
                 Entry("Hide Others", MacApp.HideOthers, Key.H, KeyModifiers.Alt),
@@ -83,6 +91,7 @@ public class App : Application
                 window.ShowNotice($"Unexpected error: {e.Exception.Message} (details in ~/.quattromani/crash.log). A backup of your work was made; consider saving it.");
                 e.Handled = true;
             };
+            _ = Task.Run(UpdateChecker.CheckAtStartupAsync);
             var mcp = McpHost.Start(Bus, new SkiaDocumentRenderer(Bus), Files, window.Selection, Agents);
             desktop.Exit += (_, _) => { McpHost.RemoveDiscoveryFile(); _ = mcp.StopAsync(); }; // without waiting: the server has nothing to save, and waiting for open connections made the closing "lag"
         }
