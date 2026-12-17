@@ -302,6 +302,39 @@ public sealed class CanvasView : Control
         catch (CommandException ex) { Notice?.Invoke(ex.Message); return null; }
     }
 
+    /// <summary>What the canvas remembers about a document while another one is shown.</summary>
+    public sealed record ViewState(double Zoom, Point Pan, List<string> Selection, string? IsolatedId);
+
+    public ViewState SaveView() => new(_zoom, _pan, [.. _selection], IsolatedId);
+
+    /// <summary>Shows another document (the canvas is shared by all of them): unfinished gestures are dropped; without a saved view the page is fitted.</summary>
+    public void Attach(CommandBus bus, ViewState? view)
+    {
+        _pen.Clear();
+        _nodeSel.Clear();
+        _nodeWork = _nodeOrig = null;
+        _fillWork = _fillBase = null;
+        _fillSel = -1;
+        _dragItem = null;
+        _hiddenId = null;
+        _highlights.Clear();
+        _pills.Clear();
+        Bus = bus;
+        _selection.Clear();
+        IsolatedId = view?.IsolatedId;
+        if (view != null)
+        {
+            _zoom = view.Zoom;
+            _pan = view.Pan;
+            _selection.AddRange(view.Selection);
+        }
+        else FitPage();
+        SelectionChanged?.Invoke();
+        IsolationChanged?.Invoke();
+        ViewChanged?.Invoke();
+        InvalidateVisual();
+    }
+
     public event Action? SelectionChanged;
     public event Action? ViewChanged;
     /// <summary>A right click without dragging (a drag pans): the window opens the context menu. The selection has already been adjusted to what is under the cursor.</summary>

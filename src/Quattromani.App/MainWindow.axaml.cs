@@ -15,7 +15,6 @@ namespace Quattromani.App;
 
 public partial class MainWindow : Window
 {
-    readonly CommandBus _bus = App.Bus;
     List<string> _ids = [];
     bool _syncing, _syncingScroll, _syncingText, _syncingGrad, _syncingPage, _fitted;
     string _unit = "px";
@@ -30,14 +29,9 @@ public partial class MainWindow : Window
     TextEditRequest? _edit;
     string _editOriginal = "";
     TextStyle _textDefaults = new("", 24, false, false, "left", 1); // style of new texts; the family is set at startup
-    long _seenVersion;
-    readonly HashSet<string> _aiTouched = []; // objects whose last modification is by the agent
     readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer _chipTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     readonly List<string> _activeAgents = []; // agents that intervened since the chip last expired
-
-    /// <summary>Canvas selection for MCP.</summary>
-    public Quattromani.Mcp.ISelectionService Selection { get; }
 
     public MainWindow()
     {
@@ -52,16 +46,14 @@ public partial class MainWindow : Window
             });
             t.Start();
         };
-        Selection = new CanvasSelection(Canvas);
         InitFiles();
         InitLayers();
         InitAgents();
         InitStrokeStyle();
         Canvas.Bus = _bus;
 
-        // The bus may notify from any thread.
-        _seenVersion = _bus.Version;
-        _bus.Changed += () => Dispatcher.UIThread.Post(OnBusChanged);
+        // The buses may notify from any thread.
+        InitTabs();
         App.Agents.Changed += () => Dispatcher.UIThread.Post(UpdateConnectedAgents);
         new DispatcherTimer(TimeSpan.FromSeconds(15), DispatcherPriority.Background, (_, _) => UpdateConnectedAgents()).Start(); // agents expire silently
         UpdateConnectedAgents();
@@ -511,6 +503,8 @@ public partial class MainWindow : Window
         }
         else if (cmd && e.Key == Key.O) { _ = OpenAsync(); e.Handled = true; }
         else if (cmd && e.Key == Key.N) { _ = NewDocumentAsync(); e.Handled = true; }
+        else if (cmd && e.Key == Key.W) { _ = CloseCurrentTabAsync(); e.Handled = true; }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.Tab) { CycleTab(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? -1 : 1); e.Handled = true; }
         else if (cmd && e.Key == Key.E) { _ = ExportPdfAsync(); e.Handled = true; }
         else if (cmd && e.Key is Key.OemCloseBrackets or Key.OemOpenBrackets)
         {
@@ -1355,35 +1349,44 @@ public partial class MainWindow : Window
             Canvas.SetSelection(groups.SelectMany(g => g.Children));
     }
 
-    /// <summary>Finds out what changed since last time and signals the agent's work.</summary>
-    void OnBusChanged()
+    /// <summary>Finds out what changed in a document since last time and signals the agent's work.</summary>
+    void OnBusChanged(DocSession s)
     {
-        var (version, changes) = _bus.GetChanges(_seenVersion);
-        _seenVersion = version;
+        if (!_ws.Contains(s)) return;
+        var shown = s == _doc;
+        var (version, changes) = s.Bus.GetChanges(s.SeenVersion);
+        s.SeenVersion = version;
 
         var replaced = false;
         foreach (var change in changes)
         {
-            if (change.Kind == "reset") // document replaced (open/new): start from scratch
+            if (change.Kind == "reset") // document replaced (open/recover): start from scratch
             {
                 replaced = true;
-                _aiTouched.Clear();
+                s.AiTouched.Clear();
                 continue;
             }
             var ids = change.Command.AffectedIds.ToList();
             if (!change.Author.StartsWith("llm:"))
             {
-                _aiTouched.ExceptWith(ids);
+                s.AiTouched.ExceptWith(ids);
                 continue;
             }
-            _aiTouched.UnionWith(ids);
+            s.AiTouched.UnionWith(ids);
             App.Agents.Drew(change.Author[4..]);
-            Canvas.Highlight(ids, change.Author[4..]);
+            if (shown) Canvas.Highlight(ids, change.Author[4..]);
+            else s.AgentActive = true;
             if (!_activeAgents.Contains(change.Author[4..])) _activeAgents.Add(change.Author[4..]);
             AgentText.Text = $"{string.Join(", ", _activeAgents)} {(_activeAgents.Count > 1 ? "are" : "is")} drawing";
             AgentChip.IsVisible = true;
             _chipTimer.Stop();
             _chipTimer.Start();
+        }
+        if (!shown)
+        {
+            if (replaced) s.View = null; // it will be fitted when it comes forward
+            RefreshTabs();
+            return;
         }
         if (replaced) { Canvas.SetSelection([]); Canvas.FitPage(); }
         Refresh();
@@ -1399,7 +1402,7 @@ public partial class MainWindow : Window
             // Groups and Quattro-Clips list their contents below them, indented (a clip also shows its container).
             string Row(SceneObject o, int depth, string? layer) =>
                 $"{(depth == 0 ? "" : new string(' ', 4 * depth - 2) + "↳ ")}{o.Name ?? (o is TextObject tx ? "“" + (tx.Text.Length > 24 ? tx.Text[..24].Replace('\n', ' ') + "…" : tx.Text.Replace('\n', ' ')) + "”" : o.Type)}   ·   {o.Id}" +
-                $"{(Document.SelfAndDescendants(o).Any(x => _aiTouched.Contains(x.Id)) ? "   ·   AI" : "")}{(o.Hidden ? "   ·   hidden" : "")}{(o.Locked ? "   ·   locked" : "")}{(layer != null ? "   ·   " + layer : "")}";
+                $"{(Document.SelfAndDescendants(o).Any(x => _doc.AiTouched.Contains(x.Id)) ? "   ·   AI" : "")}{(o.Hidden ? "   ·   hidden" : "")}{(o.Locked ? "   ·   locked" : "")}{(layer != null ? "   ·   " + layer : "")}";
             void Add(SceneObject o, int depth, string? layer)
             {
                 rows.Add((o.Id, Row(o, depth, layer)));
@@ -1455,5 +1458,6 @@ public partial class MainWindow : Window
         SyncXformBar();
         UpdateStatus();
         UpdateTitle(); // the title shows "*" if there are unsaved changes
+        RefreshTabs();
     }
 }

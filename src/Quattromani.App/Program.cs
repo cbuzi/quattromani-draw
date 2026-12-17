@@ -11,7 +11,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             if (e.ExceptionObject is Exception ex) CrashLog.Write("Fatal error", ex);
-            Task.Run(App.Recovery.Write).Wait(3000);
+            Task.Run(App.Recovery.WriteAll).Wait(3000);
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {

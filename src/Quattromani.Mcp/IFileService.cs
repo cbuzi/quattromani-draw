@@ -1,6 +1,6 @@
 namespace Quattromani.Mcp;
 
-/// <summary>Files and current document: implemented by the app (which knows where the document is, whether it has unsaved changes and how to export).</summary>
+/// <summary>Files of one document: implemented by the app (which knows where the document is, whether it has unsaved changes and how to export).</summary>
 public interface IFileService
 {
     string? CurrentPath { get; }
@@ -8,9 +8,6 @@ public interface IFileService
     bool IsDirty { get; }
     /// <summary>Saves to <paramref name="path"/> (or to the current file if null). Returns the path used.</summary>
     string Save(string? path);
-    void Open(string path);
-    /// <summary>New empty document.</summary>
-    void New();
     /// <param name="imageQuality">Bitmaps: 101 = lossless, 1-100 = JPEG quality.</param>
     void ExportPdf(string path, int imageQuality = 101);
     void ExportSvg(string path);

@@ -15,17 +15,14 @@ public static class McpHost
     /// <summary>Server port; QUATTROMANI_PORT changes it (useful to have several instances or to experiment without touching the one in use).</summary>
     public static int Port { get; } = int.TryParse(Environment.GetEnvironmentVariable("QUATTROMANI_PORT"), out var p) ? p : 5577;
 
-    public static WebApplication Start(CommandBus bus, IDocumentRenderer renderer, IFileService files, ISelectionService selection, AgentRegistry agents)
+    public static WebApplication Start(IWorkspace workspace, AgentRegistry agents)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://localhost:{Port}");
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         // A failing tool call is reported to the agent as an error result: the SDK's stack trace for each one only floods the console.
         builder.Logging.AddFilter("ModelContextProtocol.Server.McpServer", LogLevel.Critical);
-        builder.Services.AddSingleton(bus);
-        builder.Services.AddSingleton(renderer);
-        builder.Services.AddSingleton(files);
-        builder.Services.AddSingleton(selection);
+        builder.Services.AddSingleton(workspace);
         builder.Services.AddMcpServer().WithHttpTransport(o => o.Stateless = false).WithTools<QuattromaniTools>()
             .WithMessageFilters(f => f.AddIncomingFilter(next => (context, ct) =>
             {

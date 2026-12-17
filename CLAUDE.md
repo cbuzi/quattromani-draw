@@ -54,11 +54,13 @@ Tools, few but rich:
 | `execute` | batch of commands → a single undo; returns created ids and the new version |
 | `render` | PNG of the document or an area, to check the result visually |
 | `get_changes` | changes since version N (in particular those made by the human) |
-| `save_document` / `open_document` / `new_document` | documents on disk |
+| `save_document` / `open_document` / `new_document` | documents on disk (open and new add a tab and make it active) |
+| `list_documents` / `activate_document` | the open documents (one tab each) / bring one to the front |
 | `export_svg` / `export_pdf` / `export_png` | export |
 | `list_fonts` | fonts available for text |
 
 Guidelines for the tools:
+- Several documents can be open at once (one tab each, one `CommandBus` per document, see `Workspace`). Every tool acts on the active document unless it is given the optional `document` id.
 - Rich descriptions, with JSON examples in the description itself.
 - Besides absolute coordinates, support **relative positioning**: `rightOf`, `inside`, `alignTo`, `anchor`, `margin`.
 - Explanatory errors that tell the LLM how to fix the call.

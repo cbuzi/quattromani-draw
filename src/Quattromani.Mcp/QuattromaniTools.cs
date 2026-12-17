@@ -9,11 +9,15 @@ using ModelContextProtocol.Server;
 namespace Quattromani.Mcp;
 
 [McpServerToolType]
-public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer, IFileService files, ISelectionService selection)
+public sealed class QuattromaniTools(IWorkspace workspace)
 {
+    const string DocParam = "Optional. Id of the document to act on (see list_documents). Default: the active document, the one in front of the user.";
+
+    OpenDocument Doc(string? document) => Guard(() => workspace.Resolve(document));
+
     [McpServerTool(Name = "get_document", ReadOnly = true)]
     [Description("""
-        Returns the current document as compact JSON: {"version":N,"page":{"width":W,"height":H,"guides":[{"axis":"x","position":100}]},"objects":[{id,name,type,bounds:[x,y,width,height],fill,stroke,strokeWidth}]}.
+        Returns the active document (or the one given by `document`) as compact JSON: {"document":"d1","version":N,"page":{"width":W,"height":H,"guides":[{"axis":"x","position":100}]},"objects":[{id,name,type,bounds:[x,y,width,height],fill,stroke,strokeWidth}]}.
         All coordinates and sizes are document pixels (96 dpi, like CSS px); the page starts at (0,0) at the top-left and extends to (width,height) (A4 portrait = 793.7 x 1122.52). Objects may lie outside the page.
         type is "rectangle", "ellipse", "path", "text", "image", "group" or "clip" (Quattro-Clip). Images include `pixels` ([w,h] of the embedded bitmap; the data itself is never returned). Texts include `text`, `fontFamily`, `fontSize` (and bold/italic/align when set); their fill is the text color. Paths include `d` (SVG path data in page coordinates, absolute M/L/C/Z; very large paths report only `nodes` instead);
         groups include `children` (same structure, listed bottom to top). A clip has a `container` (the shape that clips, without id: same fields as an object) and `children` (the clipped contents; `lockContents`:false appears when they do not follow the container); its bounds are the container's.
@@ -23,14 +27,19 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         Call this before editing to learn ids and names, and remember `version` to call get_changes later.
         If get_changes ever reports a change of kind "reset" (document.reset), the whole document was replaced (file opened or new): call get_document again.
         """)]
-    public string GetDocument() => bus.Read(d => JsonSerializer.Serialize(new
+    public string GetDocument([Description(DocParam)] string? document = null)
     {
+        var doc = Doc(document);
+        return doc.Bus.Read(d => JsonSerializer.Serialize(new
+    {
+        document = doc.Id,
         version = d.Version,
         page = new { width = Math.Round(d.Pages[0].Width, 2), height = Math.Round(d.Pages[0].Height, 2), guides = d.Pages[0].Guides.Count == 0 ? null : d.Pages[0].Guides.Select(g => new { axis = g.Axis, position = Math.Round(g.Position, 2) }).ToList() },
         layers = d.Pages[0].Layers.Count == 1 && d.Pages[0].Layers[0] is { Visible: true, Locked: false } ? null
             : d.Pages[0].Layers.Select(l => new { name = l.Name, visible = l.Visible ? null : (bool?)false, locked = l.Locked ? true : (bool?)null, active = l == d.Pages[0].ActiveLayer ? true : (bool?)null }).ToList(),
         objects = d.Pages[0].Layers.SelectMany(l => l.Objects.Select(o => Describe(o, Matrix3x2.Identity) with { Layer = d.Pages[0].Layers.Count > 1 ? l.Name : null })).ToList(),
     }, Json.Options));
+    }
 
     sealed record ObjInfo(string? Id, string? Name, string Type, double[] Bounds, double? Rotation, double[]? Size,
         string? Fill, string? Stroke, double? StrokeWidth, string? D, List<ObjInfo>? Children, int? Nodes,
@@ -170,8 +179,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
     public string Execute(
         [Description("JSON array of command objects (see tool description). Pass a real array, not a quoted string.")] JsonElement commands,
         McpServer server,
-        [Description("Optional. Your agent name; if omitted it is taken from the MCP client (e.g. \"claude-code\"). Recorded as author \"llm:<name>\".")] string? agent = null)
+        [Description("Optional. Your agent name; if omitted it is taken from the MCP client (e.g. \"claude-code\"). Recorded as author \"llm:<name>\".")] string? agent = null,
+        [Description(DocParam)] string? document = null)
     {
+        var bus = Doc(document).Bus;
         commands = AsCommandArray(commands, agent ?? server.ClientInfo?.Name);
 
         var parsed = new List<Command>();
@@ -224,8 +235,11 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         """)]
     public string SaveDocument(
         [Description("Absolute path ending in .quattromani. Omit to save the current file.")] string? path = null,
-        [Description("Allow replacing an existing file that is not the one currently open.")] bool overwrite = false)
+        [Description("Allow replacing an existing file that is not the one currently open.")] bool overwrite = false,
+        [Description(DocParam)] string? document = null)
     {
+        var doc = Doc(document);
+        var (bus, files) = (doc.Bus, doc.Files);
         if (path != null)
         {
             CheckPath(path, DocumentFile.Extension, mustExist: false);
@@ -238,28 +252,41 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
 
     [McpServerTool(Name = "open_document")]
     [Description("""
-        Replaces the current document with the contents of an .quattromani file (absolute path). The previous document is lost: if it has unsaved changes the call fails,
-        unless `discardChanges` is true (ask the user first). Undo history starts over. Returns the same JSON as get_document so you can continue right away.
+        Opens an .quattromani file (absolute path) in a new tab and makes it the active document; the user's other documents stay open and untouched (if the active one is a new, never edited document, the file takes its place;
+        if the file is already open, its tab is brought to the front). Returns the same JSON as get_document (with the new document's id) so you can continue right away.
         """)]
-    public string OpenDocument(
-        [Description("Absolute path of an existing .quattromani file.")] string path,
-        [Description("Open even if the current document has unsaved changes (they are lost).")] bool discardChanges = false)
+    public string OpenDocument([Description("Absolute path of an existing .quattromani file.")] string path)
     {
         CheckPath(path, DocumentFile.Extension, mustExist: true);
-        if (files.IsDirty && !discardChanges)
-            throw new McpException("The current document has unsaved changes. Call save_document first, or ask the user and pass discardChanges=true.");
-        Guard(() => { files.Open(path); return 0; });
-        return GetDocument();
+        return GetDocument(Guard(() => workspace.Open(path)).Id);
     }
 
     [McpServerTool(Name = "new_document")]
-    [Description("Replaces the current document with a new empty one (A4 portrait; use page.set to change the size). Fails if there are unsaved changes unless `discardChanges` is true (ask the user first).")]
-    public string NewDocument([Description("Start over even if the current document has unsaved changes (they are lost).")] bool discardChanges = false)
+    [Description("Opens a new empty document (A4 portrait; use page.set to change the size) in a new tab and makes it the active document. The user's other documents stay open and untouched. Returns the same JSON as get_document.")]
+    public string NewDocument() => GetDocument(Guard(workspace.New).Id);
+
+    [McpServerTool(Name = "list_documents", ReadOnly = true)]
+    [Description("""
+        Lists the documents open in the app (one tab each): {"active":"d2","documents":[{"id":"d1","name":"logo.quattromani","path":"/abs/logo.quattromani","modified":true},{"id":"d2","name":"Untitled"}]}.
+        `path` is missing for a document never saved; `modified` appears when it has unsaved changes. Every other tool acts on the active document unless you pass `document` with one of these ids.
+        The user can switch tabs at any time, so when you work on a specific document pass its id instead of relying on the active one.
+        """)]
+    public string ListDocuments()
     {
-        if (files.IsDirty && !discardChanges)
-            throw new McpException("The current document has unsaved changes. Call save_document first, or ask the user and pass discardChanges=true.");
-        files.New();
-        return GetDocument();
+        var docs = workspace.List();
+        return JsonSerializer.Serialize(new
+        {
+            active = docs.FirstOrDefault(d => d.Active)?.Id,
+            documents = docs.Select(d => new { id = d.Id, name = d.Name, path = d.FilePath, modified = d.Modified ? true : (bool?)null }).ToList(),
+        }, Json.Options);
+    }
+
+    [McpServerTool(Name = "activate_document")]
+    [Description("Brings a document to the front (selects its tab) so that the user sees it and the tools act on it by default. Not an edit. Returns the same JSON as list_documents.")]
+    public string ActivateDocument([Description("Id of the document, from list_documents.")] string document)
+    {
+        Guard(() => workspace.Activate(document));
+        return ListDocuments();
     }
 
     [McpServerTool(Name = "export_pdf")]
@@ -270,8 +297,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
     public string ExportPdf(
         [Description("Absolute path ending in .pdf.")] string path,
         [Description("Replace the file if it already exists.")] bool overwrite = false,
-        [Description("Bitmap quality: 101 = lossless (default, larger file), 1-100 = JPEG quality (90 = high, 70 = compact).")] int imageQuality = 101)
+        [Description("Bitmap quality: 101 = lossless (default, larger file), 1-100 = JPEG quality (90 = high, 70 = compact).")] int imageQuality = 101,
+        [Description(DocParam)] string? document = null)
     {
+        var files = Doc(document).Files;
         CheckPath(path, ".pdf", mustExist: false);
         if (File.Exists(path) && !overwrite)
             throw new McpException($"{path} already exists. Choose another name, or pass overwrite=true only if the user asked to replace it.");
@@ -287,8 +316,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         """)]
     public string ExportSvg(
         [Description("Absolute path ending in .svg.")] string path,
-        [Description("Replace the file if it already exists.")] bool overwrite = false)
+        [Description("Replace the file if it already exists.")] bool overwrite = false,
+        [Description(DocParam)] string? document = null)
     {
+        var files = Doc(document).Files;
         CheckPath(path, SvgFile.Extension, mustExist: false);
         if (File.Exists(path) && !overwrite)
             throw new McpException($"{path} already exists. Choose another name, or pass overwrite=true only if the user asked to replace it.");
@@ -307,8 +338,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         [Description("Absolute path ending in .png.")] string path,
         [Description("Pixels per document unit, default 1.")] double scale = 1,
         [Description("\"#RRGGBB\", \"#RRGGBBAA\" or \"transparent\" (default).")] string? background = null,
-        [Description("Replace the file if it already exists.")] bool overwrite = false)
+        [Description("Replace the file if it already exists.")] bool overwrite = false,
+        [Description(DocParam)] string? document = null)
     {
+        var files = Doc(document).Files;
         CheckPath(path, ".png", mustExist: false);
         if (File.Exists(path) && !overwrite)
             throw new McpException($"{path} already exists. Choose another name, or pass overwrite=true only if the user asked to replace it.");
@@ -323,9 +356,9 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         Lists the font families installed on the computer running Quattromani Draw, to use as `fontFamily` in text commands.
         Returns {"default":"<family used when fontFamily is omitted>","families":[...]}. Optional `filter` keeps only the names containing that text (case-insensitive).
         """)]
-    public string ListFonts([Description("Only families whose name contains this text.")] string? filter = null)
+    public string ListFonts([Description("Only families whose name contains this text.")] string? filter = null, [Description(DocParam)] string? document = null)
     {
-        var engine = bus.Document.TextEngine ?? throw new McpException("The font engine is not available.");
+        var engine = Doc(document).Bus.Document.TextEngine ?? throw new McpException("The font engine is not available.");
         var families = engine.Families.Where(f => string.IsNullOrEmpty(filter) || f.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
         return JsonSerializer.Serialize(new { @default = engine.DefaultFamily, families }, Json.Options);
     }
@@ -344,8 +377,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         [Description("Longest side in pixels, 64..2048.")] int maxSize = 800,
         [Description("\"#RRGGBB\", \"#RRGGBBAA\" or \"transparent\".")] string? background = null,
         [Description("Write object ids and names on the image.")] bool labels = false,
-        [Description("Draw the outline of the page (default true).")] bool page = true)
+        [Description("Draw the outline of the page (default true).")] bool page = true,
+        [Description(DocParam)] string? document = null)
     {
+        var renderer = Doc(document).Renderer;
         Box? box = null;
         if (area != null)
         {
@@ -371,8 +406,10 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         Returns the objects the user has currently selected on the canvas: {"selection":[{"id":"o1","name":"sole"}]} (empty when nothing is selected).
         Use it to understand what "this", "these" or "the selected shape" refers to in the user's request.
         """)]
-    public string GetSelection()
+    public string GetSelection([Description(DocParam)] string? document = null)
     {
+        var doc = Doc(document);
+        var (bus, selection) = (doc.Bus, doc.Selection);
         // The selection is requested from the UI thread before taking the document lock: while holding it, the UI thread (which waits for the same lock to draw) and this one would block each other.
         var ids = selection.Get();
         var items = bus.Read(d => ids.Select(id => d.Objects.FirstOrDefault(o => o.Id == id)).OfType<SceneObject>().Select(o => new { id = o.Id, name = o.Name }).ToList());
@@ -385,11 +422,13 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         `targets` are ids or names (["o1","sole"]); an empty list clears the selection. It replaces the current selection and is not an edit: it does not change the document or the undo history.
         Returns the new selection like get_selection. Unknown ids or names fail with an explanatory error and leave the selection unchanged.
         """)]
-    public string Select([Description("Ids or names of the objects to select; empty = select nothing.")] List<string>? targets = null)
+    public string Select([Description("Ids or names of the objects to select; empty = select nothing.")] List<string>? targets = null, [Description(DocParam)] string? document = null)
     {
+        var doc = Doc(document);
+        var (bus, selection) = (doc.Bus, doc.Selection);
         var ids = Guard(() => bus.Read(d => (targets ?? []).Select(t => d.Find(t).Id).Distinct().ToList()));
         selection.Set(ids);
-        return GetSelection();
+        return GetSelection(document);
     }
 
     [McpServerTool(Name = "get_changes", ReadOnly = true)]
@@ -400,8 +439,9 @@ public sealed class QuattromaniTools(CommandBus bus, IDocumentRenderer renderer,
         A "human" object.move/object.style/object.delete tells you what the user changed; "shape.create" includes the new object's id.
         Only the most recent changes are kept: if `sinceVersion` is older than that, the result has "truncated":true and lacks the oldest changes: call get_document to resync.
         """)]
-    public string GetChanges([Description("Last version you know.")] long sinceVersion)
+    public string GetChanges([Description("Last version you know.")] long sinceVersion, [Description(DocParam)] string? document = null)
     {
+        var bus = Doc(document).Bus;
         var (version, changes) = bus.GetChanges(sinceVersion);
         var floor = bus.LogFloor; // after: if the log got shorter in the meantime, better to report it than not
         return JsonSerializer.Serialize(new { version, truncated = sinceVersion < floor ? true : (bool?)null, changes }, Json.Options);

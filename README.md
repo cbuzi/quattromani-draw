@@ -160,7 +160,8 @@ The server exposes a small set of rich tools — a few calls, lots of power, wit
 | `render` | PNG of the document or a region, so the agent can *look* at what it drew |
 | `get_changes` | Everything that changed since version N — especially what the human did |
 | `get_selection` / `select` | See and set the human's selection |
-| `save_document` / `open_document` / `new_document` | Documents on disk |
+| `save_document` / `open_document` / `new_document` | Documents on disk (open and new add a tab) |
+| `list_documents` / `activate_document` | Several documents open at once: list them, bring one to the front. Every tool takes an optional `document` id |
 | `export_svg` / `export_pdf` / `export_png` | Export |
 | `list_fonts` | Fonts installed on the machine |
 

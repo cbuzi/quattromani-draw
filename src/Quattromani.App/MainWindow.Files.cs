@@ -10,23 +10,23 @@ namespace Quattromani.App;
 /// <summary>New, open, save, export PDF: File menu, shortcuts, confirmations for unsaved changes.</summary>
 public partial class MainWindow
 {
-    readonly FileSession _files = App.Files;
+    FileSession _files => _doc.Files;
     bool _closeConfirmed;
 
     void InitFiles()
     {
-        _files.StateChanged += UpdateTitle;
-        _files.StateChanged += RefreshRecent;
         Opened += (_, _) => _ = OfferRecoveryAsync();
         var mod = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control; // Cmd on Mac, Ctrl elsewhere
         MenuNew.InputGesture = new KeyGesture(Key.N, mod);
         MenuOpen.InputGesture = new KeyGesture(Key.O, mod);
+        MenuClose.InputGesture = new KeyGesture(Key.W, mod);
         MenuSave.InputGesture = new KeyGesture(Key.S, mod);
         MenuSaveAs.InputGesture = new KeyGesture(Key.S, mod | KeyModifiers.Shift);
         MenuImport.InputGesture = new KeyGesture(Key.I, mod);
         MenuExportPdf.InputGesture = new KeyGesture(Key.E, mod);
         MenuNew.Click += async (_, _) => await NewDocumentAsync();
         MenuOpen.Click += async (_, _) => await OpenAsync();
+        MenuClose.Click += async (_, _) => await CloseCurrentTabAsync();
         MenuSave.Click += async (_, _) => await SaveAsync(false);
         MenuSaveAs.Click += async (_, _) => await SaveAsync(true);
         MenuImport.Click += async (_, _) => await ImportImageAsync();
@@ -43,7 +43,7 @@ public partial class MainWindow
         });
         Closing += (_, e) =>
         {
-            if (_closeConfirmed || !_files.IsDirty) return;
+            if (_closeConfirmed || !_ws.AnyDirty) return;
             e.Cancel = true; // first we ask what to do with the changes
             _ = CloseAfterConfirmAsync();
         };
@@ -79,31 +79,34 @@ public partial class MainWindow
         }
     }
 
-    // If the app did not close properly last time, offers the backup of the unsaved work.
+    // If the app did not close properly last time, offers the backup of the unsaved work (each document in its own tab).
     async Task OfferRecoveryAsync()
     {
-        if (_files.IsDirty || Recovery.FindStale() is not { } stale) return;
-        var what = stale.OriginalPath is { } p ? $"“{Path.GetFileName(p)}”" : "an untitled document";
-        var choice = await ConfirmWindow.ShowAsync(this, "Recover unsaved work?",
-            $"Quattromani Draw did not close properly last time. A backup of {what} from {stale.SavedAt:g} was found.", "Recover", "Discard", "Later");
-        try
+        foreach (var stale in Recovery.FindStale())
         {
-            if (choice == ConfirmWindow.Choice.Save)
+            var what = stale.OriginalPath is { } p ? $"“{Path.GetFileName(p)}”" : "an untitled document";
+            var choice = await ConfirmWindow.ShowAsync(this, "Recover unsaved work?",
+                $"Quattromani Draw did not close properly last time. A backup of {what} from {stale.SavedAt:g} was found.", "Recover", "Discard", "Later");
+            try
             {
-                _files.Recover(stale.File, stale.OriginalPath);
-                App.Recovery.Write(); // the new copy before removing the old one
-                Recovery.Discard(stale.File);
+                if (choice == ConfirmWindow.Choice.Save)
+                {
+                    var s = _ws.OpenRecovered(stale.File, stale.OriginalPath);
+                    AttachDocument(s);
+                    App.Recovery.Write(s); // the new copy before removing the old one
+                    Recovery.Discard(stale.File);
+                }
+                else if (choice == ConfirmWindow.Choice.Discard) Recovery.Discard(stale.File);
+                else return;
             }
-            else if (choice == ConfirmWindow.Choice.Discard) Recovery.Discard(stale.File);
+            catch (CommandException ex) { ShowNotice(ex.Message); }
         }
-        catch (CommandException ex) { ShowNotice(ex.Message); }
     }
 
     async Task OpenPathAsync(string path)
     {
         CommitTextEdit();
-        if (!await ConfirmDiscardAsync()) return;
-        try { _files.Open(path); }
+        try { AttachDocument(_ws.OpenFile(path)); }
         catch (CommandException ex)
         {
             ShowNotice(ex.Message);
@@ -134,6 +137,7 @@ public partial class MainWindow
                 Entry("Open…", () => _ = OpenAsync(), Key.O),
                 (_recentNative = new NativeMenuItem("Open Recent") { Menu = new NativeMenu() }),
                 new NativeMenuItemSeparator(),
+                Entry("Close", () => _ = CloseCurrentTabAsync(), Key.W),
                 Entry("Save", () => _ = SaveAsync(false), Key.S),
                 Entry("Save As…", () => _ = SaveAsync(true), Key.S, KeyModifiers.Shift),
                 new NativeMenuItemSeparator(),
@@ -211,15 +215,20 @@ public partial class MainWindow
     }
 
     void UpdateTitle() =>
-        Title = $"{(_files.CurrentPath is { } p ? Path.GetFileName(p) : "Untitled")}{(_files.IsDirty ? "*" : "")} — Quattromani Draw";
+        Title = $"{_doc.Name}{(_files.IsDirty ? "*" : "")} — Quattromani Draw";
 
     string SuggestedName(string extension) =>
-        (_files.CurrentPath is { } p ? Path.GetFileNameWithoutExtension(p) : "Untitled") + extension;
+        Path.GetFileNameWithoutExtension(_doc.Name) + extension;
 
     async Task CloseAfterConfirmAsync()
     {
-        if (!await ConfirmDiscardAsync()) return;
-        App.Recovery.Delete(); // deliberate close (saved or discarded): nothing to recover
+        // Each document with unsaved changes asks in turn; cancelling any of them keeps the app open.
+        foreach (var s in _ws.Sessions.Where(s => s.Files.IsDirty))
+        {
+            ShowTab(s);
+            if (!await ConfirmDiscardAsync()) return;
+        }
+        foreach (var s in _ws.Sessions) App.Recovery.Delete(s); // deliberate close (saved or discarded): nothing to recover
         _closeConfirmed = true;
         Close();
     }
@@ -228,7 +237,7 @@ public partial class MainWindow
     async Task<bool> ConfirmDiscardAsync()
     {
         if (!_files.IsDirty) return true;
-        var name = _files.CurrentPath is { } p ? Path.GetFileName(p) : "Untitled";
+        var name = _doc.Name;
         var choice = await ConfirmWindow.ShowAsync(this, $"Save changes to “{name}”?", "If you don't save, your changes will be lost.");
         return choice switch
         {
@@ -249,25 +258,22 @@ public partial class MainWindow
         return path is null ? null : path.EndsWith(extension, StringComparison.OrdinalIgnoreCase) ? path : path + extension;
     }
 
-    public async Task NewDocumentAsync()
+    public Task NewDocumentAsync()
     {
         CommitTextEdit();
-        if (!await ConfirmDiscardAsync()) return;
-        _files.New();
+        AttachDocument(_ws.NewDocument());
+        return Task.CompletedTask;
     }
 
     public async Task OpenAsync()
     {
         CommitTextEdit();
-        if (!await ConfirmDiscardAsync()) return;
         var picked = await GetTopLevel(this)!.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Open document", AllowMultiple = false,
+            Title = "Open document", AllowMultiple = true,
             FileTypeFilter = [new FilePickerFileType("Quattromani Draw document") { Patterns = [$"*{DocumentFile.Extension}"] }],
         });
-        if (picked.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
-        try { _files.Open(path); }
-        catch (CommandException ex) { ShowNotice(ex.Message); }
+        foreach (var path in picked.Select(f => f.TryGetLocalPath()).OfType<string>()) await OpenPathAsync(path);
     }
 
     /// <returns>true if the document was saved.</returns>

@@ -31,11 +31,10 @@ public class App : Application
             _ = new AboutWindow().ShowDialog(owner);
     }
 
-    /// <summary>The app's single bus: the UI (and later MCP) modify the document only from here.</summary>
-    public static CommandBus Bus { get; } = new(new Document { TextEngine = new SkiaTextEngine(), ImageProbe = SceneRenderer.Probe, ImagePixels = SceneRenderer.Pixels });
+    /// <summary>The open documents, each with its own bus: the UI (and MCP) modify a document only through its bus.</summary>
+    internal static Workspace Workspace { get; } = new();
     internal static AgentRegistry Agents { get; } = new();
-    internal static FileSession Files { get; } = new(Bus);
-    internal static Recovery Recovery { get; } = new(Bus, Files);
+    internal static Recovery Recovery { get; } = new(Workspace);
 
     public override void Initialize()
     {
@@ -87,12 +86,12 @@ public class App : Application
             Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) =>
             {
                 CrashLog.Write("UI thread", e.Exception);
-                _ = Task.Run(Recovery.Write);
+                _ = Task.Run(Recovery.WriteAll);
                 window.ShowNotice($"Unexpected error: {e.Exception.Message} (details in ~/.quattromani/crash.log). A backup of your work was made; consider saving it.");
                 e.Handled = true;
             };
             _ = Task.Run(UpdateChecker.CheckAtStartupAsync);
-            var mcp = McpHost.Start(Bus, new SkiaDocumentRenderer(Bus), Files, window.Selection, Agents);
+            var mcp = McpHost.Start(Workspace, Agents);
             desktop.Exit += (_, _) => { McpHost.RemoveDiscoveryFile(); _ = mcp.StopAsync(); }; // without waiting: the server has nothing to save, and waiting for open connections made the closing "lag"
         }
 

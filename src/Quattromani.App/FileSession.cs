@@ -6,7 +6,7 @@ using SkiaSharp;
 namespace Quattromani.App;
 
 /// <summary>
-/// The file of the open document: current path, unsaved changes, saving, opening and export.
+/// The file of one open document: current path, unsaved changes, saving, opening and export.
 /// Used by both the window (for the user) and the MCP tools (for the agent), so it can be called from any thread.
 /// </summary>
 sealed class FileSession(CommandBus bus) : IFileService
@@ -78,14 +78,6 @@ sealed class FileSession(CommandBus bus) : IFileService
         bus.Replace(doc, "recover", originalPath);
         CurrentPath = originalPath;
         _savedVersion = -1;
-        Notify();
-    }
-
-    public void New()
-    {
-        bus.Replace(new Document(), "new", null);
-        CurrentPath = null;
-        _savedVersion = bus.Version;
         Notify();
     }
 

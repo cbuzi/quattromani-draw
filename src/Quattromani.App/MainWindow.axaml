@@ -22,6 +22,7 @@
                                 <MenuItem x:Name="MenuOpen" Header="Open…" />
                                 <MenuItem x:Name="MenuRecent" Header="Open recent" />
                                 <Separator />
+                                <MenuItem x:Name="MenuClose" Header="Close" />
                                 <MenuItem x:Name="MenuSave" Header="Save" />
                                 <MenuItem x:Name="MenuSaveAs" Header="Save as…" />
                                 <Separator />
@@ -438,6 +439,18 @@
             </Button>
         </Border>
 
+        <DockPanel>
+        <!-- One tab per open document -->
+        <Border x:Name="TabBar" DockPanel.Dock="Top" Height="36" Background="{DynamicResource WorkBg}"
+                BorderBrush="{DynamicResource PanelBorder}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="NewTabButton" DockPanel.Dock="Right" Classes="bar" Width="30" Height="26" Padding="0" Margin="4,0,8,0" VerticalAlignment="Center"
+                        Content="+" FontSize="18" ToolTip.Tip="New document (Ctrl/Cmd+N)" />
+                <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="2" Margin="8,5,0,0" />
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
         <Grid RowDefinitions="*,Auto" ColumnDefinitions="*,Auto">
             <local:CanvasView x:Name="Canvas" />
             <TextBox x:Name="TextEditor" IsVisible="False" AcceptsReturn="True" HorizontalAlignment="Left" VerticalAlignment="Top"
@@ -445,6 +458,7 @@
             <ScrollBar x:Name="VScroll" Grid.Column="1" Orientation="Vertical" AllowAutoHide="False" />
             <ScrollBar x:Name="HScroll" Grid.Row="1" Orientation="Horizontal" AllowAutoHide="False" />
         </Grid>
+        </DockPanel>
     </DockPanel>
 
     <!-- Full palette: opens above the drawing from the button at the top of the color column -->
